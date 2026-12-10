@@ -64,6 +64,18 @@ Settings → Providers → ACP Registry → add a **Local command** with
 - Session resume + load with full replay incl. subagent history, list, fork,
   delete
 - Usage, generated titles, slash commands, compaction notices
+- `auth/status` (account identity via the live query or the shared daemon),
+  `auth/status_update` on expiry; terminal `auth/login` and the CLI-less
+  `auth/logout` answer with explicit errors
+- `quota/status` + `quota/status_update` mapped from the SDK usage info
+  (plan / add-on / org pools and per-session credits)
+- `providers/list|set|disable` mapped onto Qoder BYOK configs (custom
+  providers and per-model entries; disable drops the override)
+- `session/set_title`, `session/status`, `session/options`;
+  `additionalDirectories` reported back in `session/list`
+- `systemPrompt` in append mode (preset + append via the SDK)
+- Streaming tool output (`tool_call_content_chunk`) from CLI progress
+  previews, cumulative-safe; `plan_removed` when the plan clears
 - AskUserQuestion → ACP elicitation forms
 - MCP-over-ACP: the adapter advertises `stdio`/`http` MCP transports only.
   T3 then serves its `t3-code` tools through its own stdio `acp-mcp-bridge`,
@@ -75,6 +87,12 @@ Settings → Providers → ACP Registry → add a **Local command** with
   exposes bridged tools through its lazy MCP meta-tools (`mcp_list` /
   `mcp_get` / `mcp_call`).
 - Terminal auth method advertising `qodercli login`; auth-expiry detection
+
+## Known limits
+
+- `session/archive` / `session/unarchive`: the Qoder SDK has no archive API.
+- Audio prompt input and client-side terminals: the SDK runs its own tools
+  and accepts no audio blocks.
 
 ## Test
 

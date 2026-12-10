@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
 import * as v2 from "@agentclientprotocol/sdk/experimental/v2/unstable";
-import { modeCalls, modelCalls, msg, runScenario, transcript, type ScriptContext } from "./harness.js";
+import { account, modeCalls, modelCalls, msg, runScenario, sessionList, transcript, type ScriptContext } from "./harness.js";
 
 vi.mock("@qoder-ai/qoder-agent-sdk", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@qoder-ai/qoder-agent-sdk")>();
@@ -15,11 +15,25 @@ vi.mock("@qoder-ai/qoder-agent-sdk", async (importOriginal) => {
     getSessionMessages: harness.mockedGetSessionMessages,
     listSubagents: harness.mockedListSubagents,
     getSubagentMessages: harness.mockedGetSubagentMessages,
+    listSessions: harness.mockedListSessions,
+    renameSession: harness.mockedRenameSession,
+    startDaemon: harness.mockedStartDaemon,
   };
 });
 
 const snapshot = (name: string, output: string) =>
   expect(output).toMatchFileSnapshot(`__snapshots__/${name}.jsonl`);
+
+async function expectError(promise: Promise<unknown>, detail: RegExp): Promise<void> {
+  try {
+    await promise;
+  } catch (error) {
+    const text = `${error instanceof Error ? error.message : String(error)} ${JSON.stringify((error as { data?: unknown }).data ?? {})}`;
+    expect(text).toMatch(detail);
+    return;
+  }
+  throw new Error("expected request to fail");
+}
 
 describe("acp scenarios", () => {
   it("text-and-thinking", async () => {
@@ -531,5 +545,186 @@ describe("acp scenarios", () => {
       },
     });
     await snapshot("additional-directories", output);
+  });
+
+  it("auth-status-login-logout", async () => {
+    await runScenario({
+      skipPrompt: true,
+      afterPrompt: async (ctx) => {
+        const status = await ctx.request(v2.methods.agent.auth.status, {});
+        expect(status).toMatchObject({
+          state: "authenticated",
+          accounts: [{ label: "Fixture User", email: "fixture@example.com", active: true }],
+        });
+        await expectError(ctx.request(v2.methods.agent.auth.login, { methodId: "qoder-login" }), /terminal login/);
+        await expectError(ctx.request(v2.methods.agent.auth.logout, {}), /no logout command/);
+      },
+    });
+  });
+
+  it("quota-status", async () => {
+    account.usage = {
+      userQuota: { total: 1000, used: 900, remaining: 100, percentage: 90, unit: "credits" },
+      isQuotaExceeded: false,
+      session: { total_credits: 7, model_usage: {} },
+    };
+    try {
+      await runScenario({
+        skipPrompt: true,
+        afterPrompt: async (ctx) => {
+          const status = await ctx.request(v2.methods.agent.quota.status, {});
+          expect(status).toMatchObject({
+            pools: [
+              {
+                poolId: "plan",
+                state: "available",
+                meters: [{ meterId: "usage", used: 900, limit: 1000, remaining: 100, usedPercent: 90, status: "warning" }],
+              },
+              { poolId: "session", meters: [{ meterId: "credits", used: 7, unit: "credits" }] },
+            ],
+          });
+        },
+      });
+    } finally {
+      account.usage = null;
+    }
+  });
+
+  it("quota-update-after-turn", async () => {
+    account.usage = { session: { total_credits: 3, model_usage: {} } };
+    try {
+      const output = await runScenario({
+        script: async (ctx) => {
+          ctx.emit(msg.assistantText("a1", "done"));
+          ctx.emit(msg.result());
+        },
+      });
+      expect(output).toContain('"quota/status_update"');
+      await snapshot("quota-update-after-turn", output);
+    } finally {
+      account.usage = null;
+    }
+  });
+
+  it("providers-list-set-disable", async () => {
+    account.configs = [
+      {
+        providerId: "my-gateway",
+        displayName: "My Gateway",
+        baseUrl: "https://old.example.com",
+        providerType: "openai-compatible",
+        protocol: "openai",
+        authType: "bearer",
+        defaultModelId: "m1",
+        models: [],
+      },
+      { key: "anthropic/claude-x", displayName: "Claude X", provider: "anthropic", model: "claude-x", vision: true, reasoning: true, maxInputTokens: 200000, style: "anthropic", baseUrl: "https://api.anthropic.com" },
+    ];
+    account.updates.length = 0;
+    account.deletes.length = 0;
+    try {
+      await runScenario({
+        skipPrompt: true,
+        afterPrompt: async (ctx) => {
+          const list = await ctx.request(v2.methods.agent.providers.list, {});
+          expect(list.providers).toMatchObject([
+            { providerId: "my-gateway", supported: ["openai"], current: { apiType: "openai", baseUrl: "https://old.example.com" } },
+            { providerId: "anthropic/claude-x", supported: ["anthropic"] },
+          ]);
+          await ctx.request(v2.methods.agent.providers.set, {
+            providerId: "my-gateway",
+            apiType: "anthropic",
+            baseUrl: "https://new.example.com",
+            headers: { Authorization: "Bearer sk-test" },
+          });
+          expect(account.updates).toEqual([
+            { providerId: "my-gateway", baseUrl: "https://new.example.com", protocol: "anthropic", apiKey: "sk-test", authType: "bearer" },
+          ]);
+          await ctx.request(v2.methods.agent.providers.disable, { providerId: "my-gateway" });
+          expect(account.deletes).toEqual([{ providerId: "my-gateway" }]);
+          await expectError(ctx.request(v2.methods.agent.providers.set, { providerId: "nope", apiType: "openai", baseUrl: "https://x" }), /Unknown provider/);
+        },
+      });
+    } finally {
+      account.configs = [];
+      account.updates.length = 0;
+      account.deletes.length = 0;
+    }
+  });
+
+  it("set-title", async () => {
+    account.renames.length = 0;
+    const output = await runScenario({
+      script: async (ctx) => {
+        ctx.emit(msg.assistantText("a1", "done"));
+        ctx.emit(msg.result());
+      },
+      afterPrompt: async (ctx, sessionId) => {
+        const response = await ctx.request(v2.methods.agent.session.setTitle, { sessionId, title: "My title" });
+        expect(response).toMatchObject({ title: "My title" });
+      },
+    });
+    expect(account.renames).toEqual([{ sessionId: expect.any(String), title: "My title" }]);
+    expect(output).toContain('"session_info_update"');
+    await snapshot("set-title", output);
+  });
+
+  it("session-status-options-list", async () => {
+    await runScenario({
+      skipPrompt: true,
+      additionalDirectories: ["/tmp/extra-root"],
+      afterPrompt: async (ctx, sessionId) => {
+        const status = await ctx.request(v2.methods.agent.session.status, { sessionId });
+        expect(status).toMatchObject({ status: "open", state: { state: "idle" } });
+        const options = await ctx.request(v2.methods.agent.session.options, { cwd: "/tmp/harness" });
+        expect(options.configOptions).toMatchObject([{ configId: "mode", category: "mode" }]);
+        await expectError(ctx.request(v2.methods.agent.session.status, { sessionId: "missing" }), /not found/);
+        sessionList.infos = [{ sessionId, cwd: "/tmp/harness", lastModified: 1, summary: "fixture" }];
+        const list = await ctx.request(v2.methods.agent.session.list, {});
+        expect(list.sessions).toMatchObject([{ sessionId, additionalDirectories: ["/tmp/extra-root"] }]);
+        sessionList.infos = [];
+      },
+    });
+  });
+
+  it("system-prompt-append", async () => {
+    const output = await runScenario({
+      systemPrompt: { mode: "append", content: [{ type: "text", text: "extra rules" }] },
+      script: async (ctx) => {
+        expect(ctx.options.systemPrompt).toEqual({ type: "preset", preset: "qodercli", append: "extra rules" });
+        ctx.emit(msg.assistantText("a1", "ok"));
+        ctx.emit(msg.result());
+      },
+    });
+    await snapshot("system-prompt-append", output);
+  });
+
+  it("tool-progress-chunks", async () => {
+    const output = await runScenario({
+      script: async (ctx) => {
+        ctx.emit(msg.toolUse("a1", "call_bash1", "Bash", { command: "long-task" }));
+        ctx.emit(msg.toolProgress("call_bash1", "hello "));
+        ctx.emit(msg.toolProgress("call_bash1", "hello world"));
+        ctx.emit(msg.toolProgress("call_bash1", "hello world"));
+        ctx.emit(msg.toolResult("u1", "call_bash1", "hello world"));
+        ctx.emit(msg.result());
+      },
+    });
+    expect(output).toContain('"tool_call_content_chunk"');
+    expect(output).toContain('"text":"world"');
+    expect(output.match(/tool_call_content_chunk/g)?.length).toBe(2);
+    await snapshot("tool-progress-chunks", output);
+  });
+
+  it("plan-removed", async () => {
+    const output = await runScenario({
+      script: async (ctx) => {
+        ctx.emit(msg.toolUse("a1", "call_todo1", "TodoWrite", { todos: [{ content: "step", status: "pending" }] }));
+        ctx.emit(msg.toolUse("a2", "call_todo2", "TodoWrite", { todos: [] }));
+        ctx.emit(msg.result());
+      },
+    });
+    expect(output).toContain('"plan_removed"');
+    await snapshot("plan-removed", output);
   });
 });

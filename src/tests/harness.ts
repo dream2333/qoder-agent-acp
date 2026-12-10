@@ -48,6 +48,11 @@ export function mockedQuery(params: {
   initializationResult(): Promise<Record<string, unknown>>;
   setModel(model?: string): Promise<void>;
   setPermissionMode(mode: string): Promise<void>;
+  accountInfo(): Promise<Record<string, unknown>>;
+  getUsageInfo(): Promise<Record<string, unknown> | null>;
+  listByokConfigs(): Promise<Array<Record<string, unknown>>>;
+  updateByokConfig(input: unknown): Promise<void>;
+  deleteByokConfig(target: unknown): Promise<void>;
 } {
   const out = new Pushable<Record<string, unknown>>();
   const options = params.options ?? {};
@@ -155,12 +160,55 @@ export function mockedQuery(params: {
       modeCalls.push(mode);
       return Promise.resolve();
     },
+    accountInfo: () => Promise.resolve(account.info),
+    getUsageInfo: () => Promise.resolve(account.usage),
+    listByokConfigs: () => Promise.resolve(account.configs),
+    updateByokConfig: (input: unknown) => {
+      account.updates.push(input);
+      return Promise.resolve();
+    },
+    deleteByokConfig: (target: unknown) => {
+      account.deletes.push(target);
+      return Promise.resolve();
+    },
     generateSessionTitle: (_description: string) => Promise.resolve("Fixture title"),
   }) as ReturnType<typeof mockedQuery>;
 }
 
 export const modelCalls: string[] = [];
 export const modeCalls: string[] = [];
+
+// --- account-plane fixtures ---------------------------------------------------
+
+export const account = {
+  info: { name: "Fixture User", email: "fixture@example.com", subscriptionType: "pro" } as Record<string, unknown>,
+  usage: null as Record<string, unknown> | null,
+  configs: [] as Array<Record<string, unknown>>,
+  updates: [] as unknown[],
+  deletes: [] as unknown[],
+  renames: [] as Array<{ sessionId: string; title: string }>,
+};
+
+export function mockedStartDaemon() {
+  return Promise.resolve({
+    accountInfo: () => Promise.resolve(account.info),
+    getUsageInfo: () => Promise.resolve(account.usage),
+    listByokConfigs: () => Promise.resolve(account.configs),
+    updateByokConfig: (input: unknown) => {
+      account.updates.push(input);
+      return Promise.resolve();
+    },
+    deleteByokConfig: (target: unknown) => {
+      account.deletes.push(target);
+      return Promise.resolve();
+    },
+  });
+}
+
+export function mockedRenameSession(sessionId: string, title: string) {
+  account.renames.push({ sessionId, title });
+  return Promise.resolve();
+}
 
 // --- transcript fixtures for resume/replay -----------------------------------
 
@@ -176,6 +224,10 @@ export function mockedGetSessionInfo(sessionId: string) {
       ? { sessionId, summary: "fixture", lastModified: 1, cwd: transcript.info.cwd }
       : undefined,
   );
+}
+export const sessionList = { infos: [] as Array<Record<string, unknown>> };
+export function mockedListSessions() {
+  return Promise.resolve(sessionList.infos);
 }
 export function mockedGetSessionMessages() {
   return Promise.resolve(transcript.messages);
@@ -277,12 +329,22 @@ export const msg = {
     parent_tool_use_id: null,
     event,
   }),
+  toolProgress: (toolUseId: string, output: string, parent: string | null = null) => ({
+    type: "tool_progress",
+    uuid: `tp-${toolUseId}-${output.length}`,
+    session_id: "s",
+    tool_use_id: toolUseId,
+    tool_name: "Bash",
+    parent_tool_use_id: parent,
+    elapsed_time_seconds: 1,
+    output,
+  }),
 };
 
 // --- runner ------------------------------------------------------------------
 
 export interface RunOptions {
-  script: Script;
+  script?: Script;
   /** Permission option the fake client selects. */
   permission?: "allow-once" | "allow-always" | "deny";
   /** Extra actions after the first prompt was inserted. */
@@ -294,6 +356,10 @@ export interface RunOptions {
   promptBlocks?: Array<Record<string, unknown>>;
   /** Sent on session/new. */
   additionalDirectories?: string[];
+  /** Sent on session/new. */
+  systemPrompt?: { mode: string; content: Array<Record<string, unknown>> };
+  /** Skip prompting; run afterPrompt right after session/new and return. */
+  skipPrompt?: boolean;
   /** Observes every session/update as it is recorded. */
   onUpdate?: (params: { sessionId: string; update: Record<string, unknown> }) => void;
   /** Resume this session instead of creating a new one and prompting. */
@@ -326,6 +392,12 @@ export async function runScenario(options: RunOptions): Promise<string> {
         if (idleCount >= wantedIdles) resolveIdle();
       }
     })
+    .onNotification(v2.methods.client.quota.statusUpdate, ({ params }) => {
+      recorded.push({ method: "quota/status_update", params });
+    })
+    .onNotification(v2.methods.client.auth.statusUpdate, ({ params }) => {
+      recorded.push({ method: "auth/status_update", params });
+    })
     .onRequest(v2.methods.client.session.requestPermission, ({ params }) => {
       recorded.push({ method: "session/request_permission", params });
       const optionId =
@@ -349,8 +421,14 @@ export async function runScenario(options: RunOptions): Promise<string> {
       cwd: "/tmp/harness",
       mcpServers: [],
       ...(options.additionalDirectories ? { additionalDirectories: options.additionalDirectories } : {}),
+      ...(options.systemPrompt ? { systemPrompt: options.systemPrompt as v2.SystemPrompt } : {}),
     });
     rootSessionId = created.sessionId;
+    if (options.skipPrompt) {
+      if (options.afterPrompt) await options.afterPrompt(ctx, rootSessionId);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return normalize(recorded, rootSessionId);
+    }
     if (options.resume) {
       rootSessionId = options.resume.sessionId;
       await ctx.request(v2.methods.agent.session.resume, {

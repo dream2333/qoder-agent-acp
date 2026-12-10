@@ -12,6 +12,7 @@ interface Entry {
 export class PlanTracker {
   private entries = new Map<string, Entry>();
   private todoEntries: Entry[] | undefined;
+  private hadEntries = false;
 
   constructor(
     private readonly sessionId: string,
@@ -71,6 +72,13 @@ export class PlanTracker {
       : [...this.entries.values()]
           .filter((e) => e.status !== "cancelled")
           .map((e) => ({ content: e.content, priority: "medium", status: e.status }));
+    if (entries.length === 0) {
+      if (!this.hadEntries) return;
+      this.hadEntries = false;
+      this.emitter.send(this.sessionId, { sessionUpdate: "plan_removed", planId: "plan" });
+      return;
+    }
+    this.hadEntries = true;
     this.emitter.send(this.sessionId, {
       sessionUpdate: "plan_update",
       plan: { type: "items", planId: "plan", entries },

@@ -93,11 +93,13 @@ export class QoderSession {
   private mcpToolUseId: string | undefined;
   private hasStarted = false;
   private pendingRestart = false;
+  private lastState: v2.StateUpdate = { state: "idle" };
+  private readonly progressOutputs = new Map<string, string>();
   private readonly mcpDisposers: Array<() => Promise<void>> = [];
 
   constructor(
     readonly sessionId: string,
-    private readonly cwd: string,
+    readonly cwd: string,
     private readonly emitter: Emitter,
     children: AnnouncedChildren,
     private readonly resumeId?: string,
@@ -107,6 +109,11 @@ export class QoderSession {
       caller: McpBridgeDeps["caller"];
     },
     private readonly additionalDirectories?: string[],
+    private readonly extras?: {
+      systemPromptAppend?: string;
+      onTurnEnd?: () => void;
+      onAuthExpired?: () => void;
+    },
   ) {
     this.subagents = new Subagents(sessionId, emitter, children);
     this.plans = new PlanTracker(sessionId, emitter);
@@ -114,6 +121,18 @@ export class QoderSession {
     this.config = new SessionConfig((options) => {
       this.emitter.send(this.sessionId, { sessionUpdate: "config_option_update", configOptions: options });
     });
+  }
+
+  activeQuery(): Query | undefined {
+    return this.query;
+  }
+
+  currentState(): v2.StateUpdate {
+    return this.lastState;
+  }
+
+  configOptions(): v2.SessionConfigOption[] {
+    return this.config.options();
   }
 
   async setConfigOption(params: v2.SetSessionConfigOptionRequest): Promise<v2.SetSessionConfigOptionResponse> {
@@ -163,6 +182,7 @@ export class QoderSession {
     const content: SDKContentBlock[] = [{ type: "text", text }, ...promptImages(params.prompt)];
     this.reports.promptStarted(text);
     this.ensureQuery();
+    this.lastState = { state: "running" };
     this.emitter.send(this.sessionId, { sessionUpdate: "state_update", state: "running" });
     this.input.push({
       type: "user",
@@ -210,6 +230,9 @@ export class QoderSession {
       permissionMode,
       includePartialMessages: true,
       ...(this.additionalDirectories?.length ? { additionalDirectories: this.additionalDirectories } : {}),
+      ...(this.extras?.systemPromptAppend
+        ? { systemPrompt: { type: "preset" as const, preset: "qodercli" as const, append: this.extras.systemPromptAppend } }
+        : {}),
       ...(this.config.currentEffort() ? { extraArgs: { "reasoning-effort": this.config.currentEffort()! } } : {}),
       canUseTool: makeCanUseTool({
         rootSessionId: this.sessionId,
@@ -222,6 +245,7 @@ export class QoderSession {
       onAuthExpired: () => {
         this.authExpired = true;
         log("auth expired", this.sessionId);
+        this.extras?.onAuthExpired?.();
       },
     };
     if (this.bridge) {
@@ -328,6 +352,24 @@ export class QoderSession {
         }
         break;
       }
+      case "tool_progress": {
+        const output = (message as { output?: string }).output;
+        if (typeof output !== "string" || output.length === 0) break;
+        const id = message.tool_use_id;
+        const previous = this.progressOutputs.get(id) ?? "";
+        // The CLI preview may be cumulative; emit only the new suffix.
+        const delta = output.startsWith(previous) ? output.slice(previous.length) : output;
+        this.progressOutputs.set(id, output);
+        if (!delta) break;
+        const update: v2.SessionUpdate = {
+          sessionUpdate: "tool_call_content_chunk",
+          toolCallId: id,
+          content: { type: "content", content: { type: "text", text: delta } },
+        };
+        if (message.parent_tool_use_id) this.subagents.routeChildUpdate(message.parent_tool_use_id, update);
+        else this.emitter.send(this.sessionId, update);
+        break;
+      }
       case "system": {
         if (message.subtype === "task_started") this.subagents.handleTaskStarted(message);
         else if (message.subtype === "task_updated") this.subagents.handleTaskUpdated(message);
@@ -414,10 +456,12 @@ export class QoderSession {
 
   private closeTurn(state: v2.StateUpdate): void {
     this.turnOpen = false;
+    this.lastState = state;
     if (state.state === "idle" && state.stopReason === "cancelled") {
       this.subagents.cancelUnfinished();
     }
     this.emitter.send(this.sessionId, { sessionUpdate: "state_update", ...state });
+    this.extras?.onTurnEnd?.();
     if (this.pendingRestart) {
       this.pendingRestart = false;
       void this.restartQuery();
