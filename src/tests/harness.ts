@@ -329,14 +329,20 @@ export const msg = {
     parent_tool_use_id: null,
     event,
   }),
-  toolProgress: (toolUseId: string, output: string, parent: string | null = null) => ({
+  toolProgress: (
+    toolUseId: string,
+    output: string,
+    opts: { execution?: string; seq?: number; parent?: string | null } = {},
+  ) => ({
     type: "tool_progress",
-    uuid: `tp-${toolUseId}-${output.length}`,
+    uuid: `tp-${toolUseId}-${opts.seq ?? output.length}`,
     session_id: "s",
     tool_use_id: toolUseId,
     tool_name: "Bash",
-    parent_tool_use_id: parent,
+    parent_tool_use_id: opts.parent ?? null,
     elapsed_time_seconds: 1,
+    execution_id: opts.execution ?? "exec-1",
+    progress_sequence: opts.seq ?? 1,
     output,
   }),
 };

@@ -699,21 +699,28 @@ describe("acp scenarios", () => {
     await snapshot("system-prompt-append", output);
   });
 
-  it("tool-progress-chunks", async () => {
+  it("tool-progress-replacement", async () => {
     const output = await runScenario({
       script: async (ctx) => {
         ctx.emit(msg.toolUse("a1", "call_bash1", "Bash", { command: "long-task" }));
-        ctx.emit(msg.toolProgress("call_bash1", "hello "));
-        ctx.emit(msg.toolProgress("call_bash1", "hello world"));
-        ctx.emit(msg.toolProgress("call_bash1", "hello world"));
-        ctx.emit(msg.toolResult("u1", "call_bash1", "hello world"));
+        ctx.emit(msg.toolProgress("call_bash1", "hello ", { seq: 1 }));
+        ctx.emit(msg.toolProgress("call_bash1", "hello world", { seq: 2 }));
+        ctx.emit(msg.toolProgress("call_bash1", "hello world", { seq: 2 }));
+        ctx.emit(msg.toolProgress("call_bash1", "hello ", { seq: 1 }));
+        ctx.emit(msg.toolProgress("call_bash1", "hello world!", { seq: 4 }));
+        ctx.emit(msg.toolResult("u1", "call_bash1", "hello world!"));
+        ctx.emit(msg.toolProgress("call_bash1", "late frame", { seq: 5 }));
         ctx.emit(msg.result());
       },
     });
-    expect(output).toContain('"tool_call_content_chunk"');
-    expect(output).toContain('"text":"world"');
-    expect(output.match(/tool_call_content_chunk/g)?.length).toBe(2);
-    await snapshot("tool-progress-chunks", output);
+    expect(output).not.toContain("tool_call_content_chunk");
+    expect(output).not.toContain("late frame");
+    const previews = output
+      .split("\n")
+      .filter((line) => line.includes('"tool_call_update"') && line.includes('"content"') && !line.includes('"status"'));
+    expect(previews.length).toBe(3);
+    expect(previews[2]).toContain("hello world!");
+    await snapshot("tool-progress-replacement", output);
   });
 
   it("plan-removed", async () => {

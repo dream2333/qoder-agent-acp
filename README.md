@@ -75,8 +75,9 @@ Settings → Providers → ACP Registry → add a **Local command** with
 - `session/set_title`, `session/status`, `session/options`;
   `additionalDirectories` reported back in `session/list`
 - `systemPrompt` in append mode (preset + append via the SDK)
-- Streaming tool output (`tool_call_content_chunk`) from CLI progress
-  previews, cumulative-safe; `plan_removed` when the plan clears
+- Live shell output: CLI progress previews (`includeShellProgress`) mapped to
+  `tool_call_update` content replacements with execution/sequence ordering and
+  late-frame rejection; `plan_removed` when the plan clears
 - AskUserQuestion → ACP elicitation forms
 - MCP-over-ACP: the adapter advertises `stdio`/`http` MCP transports only.
   T3 then serves its `t3-code` tools through its own stdio `acp-mcp-bridge`,

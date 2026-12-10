@@ -95,7 +95,10 @@ export class QoderSession {
   private hasStarted = false;
   private pendingRestart = false;
   private lastState: v2.StateUpdate = { state: "idle" };
-  private readonly progressOutputs = new Map<string, string>();
+  private readonly progress = new Map<
+    string,
+    { executionId?: string; sequence: number; lastOutput: string; finalized: boolean }
+  >();
   private readonly mcpDisposers: Array<() => Promise<void>> = [];
 
   constructor(
@@ -237,6 +240,7 @@ export class QoderSession {
         : { sessionId: this.sessionId }),
       permissionMode,
       includePartialMessages: true,
+      includeShellProgress: true,
       ...(this.additionalDirectories?.length ? { additionalDirectories: this.additionalDirectories } : {}),
       ...(this.extras?.systemPromptAppend
         ? { systemPrompt: { type: "preset" as const, preset: "qodercli" as const, append: this.extras.systemPromptAppend } }
@@ -343,6 +347,14 @@ export class QoderSession {
           new Set(this.planToolIds.keys()),
         );
         for (const update of updates) {
+          if (
+            update.sessionUpdate === "tool_call_update" &&
+            (update.status === "completed" || update.status === "failed") &&
+            typeof update.toolCallId === "string"
+          ) {
+            const state = this.progress.get(update.toolCallId);
+            if (state) state.finalized = true;
+          }
           if (parent) {
             this.subagents.routeChildUpdate(parent, update);
             continue;
@@ -361,18 +373,31 @@ export class QoderSession {
         break;
       }
       case "tool_progress": {
-        const output = (message as { output?: string }).output;
-        if (typeof output !== "string" || output.length === 0) break;
+        const m = message as {
+          output?: string;
+          execution_id?: string;
+          progress_sequence?: number;
+        };
+        if (typeof m.output !== "string" || m.output.length === 0) break;
         const id = message.tool_use_id;
-        const previous = this.progressOutputs.get(id) ?? "";
-        // The CLI preview may be cumulative; emit only the new suffix.
-        const delta = output.startsWith(previous) ? output.slice(previous.length) : output;
-        this.progressOutputs.set(id, output);
-        if (!delta) break;
+        const state = this.progress.get(id) ?? { sequence: -1, lastOutput: "", finalized: false };
+        this.progress.set(id, state);
+        if (state.finalized || m.output === state.lastOutput) break;
+        if (m.execution_id !== undefined && m.execution_id !== state.executionId) {
+          state.executionId = m.execution_id;
+          state.sequence = -1;
+        }
+        if (m.progress_sequence !== undefined) {
+          if (m.progress_sequence <= state.sequence) break;
+          state.sequence = m.progress_sequence;
+        }
+        state.lastOutput = m.output;
+        // Shell previews are bounded replacement snapshots; ACP tool_call_update
+        // content replaces, which matches. Chunks would double-append on truncation.
         const update: v2.SessionUpdate = {
-          sessionUpdate: "tool_call_content_chunk",
+          sessionUpdate: "tool_call_update",
           toolCallId: id,
-          content: { type: "content", content: { type: "text", text: delta } },
+          content: [{ type: "content", content: { type: "text", text: m.output } }],
         };
         if (message.parent_tool_use_id) this.subagents.routeChildUpdate(message.parent_tool_use_id, update);
         else this.emitter.send(this.sessionId, update);
