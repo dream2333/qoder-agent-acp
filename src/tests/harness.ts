@@ -7,6 +7,20 @@ import * as v2 from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import type { ModelInfo } from "@qoder-ai/qoder-agent-sdk";
 import { pushable } from "it-pushable";
 import { qoderAgentApp } from "../agent.js";
+import type { PermissionModeCatalog } from "../permission-modes.js";
+
+export const permissionModes: PermissionModeCatalog = {
+  currentMode: "default",
+  options: [
+    { value: "default", name: "Default", description: "Prompts for approval" },
+    { value: "acceptEdits", name: "Accept Edits", description: "Auto-approves edit tools" },
+    { value: "auto", name: "Auto", description: "Auto-approves via the safety classifier" },
+    { value: "dontAsk", name: "Don't Ask", description: "Refuses instead of prompting" },
+    { value: "bypassPermissions", name: "Bypass Permissions", description: "Auto-approves all tools" },
+  ],
+};
+
+export const mockedPermissionDiscovery = () => Promise.resolve(permissionModes);
 
 export interface ScriptContext {
   sessionId: string;
@@ -57,10 +71,13 @@ export const models: ModelInfo[] = [
 ];
 
 /** The vi.mock replacement for the SDK's query(). */
-export function mockedQuery(params: {
-  prompt: AsyncIterable<Record<string, unknown>>;
-  options?: Record<string, unknown>;
-}): AsyncGenerator<Record<string, unknown>> & {
+export function mockedQuery(
+  params: {
+    prompt: AsyncIterable<Record<string, unknown>>;
+    options?: Record<string, unknown>;
+  },
+  catalog = models,
+): AsyncGenerator<Record<string, unknown>> & {
   interrupt(): Promise<void>;
   stopTask(taskId: string): Promise<void>;
   close(): Promise<void>;
@@ -162,8 +179,8 @@ export function mockedQuery(params: {
     },
     initializationResult: () =>
       Promise.resolve({
-        models,
-        permissionMode: "default",
+        models: catalog,
+        permissionMode: options.permissionMode ?? "default",
         commands: [],
         agents: [],
         account: {},
@@ -417,7 +434,7 @@ export async function runScenario(options: RunOptions): Promise<string> {
       return { action: "accept" as const, content: { q0: "yes" } };
     });
 
-  const connection = clientApp.connect(qoderAgentApp());
+  const connection = clientApp.connect(qoderAgentApp(mockedPermissionDiscovery));
   const ctx = connection.agent;
   try {
     await ctx.request(v2.methods.agent.initialize, {

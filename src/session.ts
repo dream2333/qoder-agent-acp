@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type * as v2 from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import { RequestError } from "@agentclientprotocol/sdk/experimental/v2";
 import {
@@ -15,7 +16,7 @@ import { pushable, type Pushable } from "it-pushable";
 import type { AnnouncedChildren } from "./child-guard.js";
 import { AUTH_REQUIRED_CODE, isAuthError } from "./auth.js";
 import { resolveCliPath } from "./cli-path.js";
-import { SessionConfig } from "./config-options.js";
+import { SessionConfig, type ModelParameters } from "./config-options.js";
 import { makeOnElicitation } from "./elicitation.js";
 import { convertMcpServers, type McpBridgeDeps } from "./mcp-bridge.js";
 import { makeCanUseTool } from "./permissions.js";
@@ -43,7 +44,8 @@ type SDKContentBlock = { type: string; [key: string]: unknown };
 interface ActiveQuery {
   query: Query;
   input: Pushable<SDKUserMessage>;
-  effort: string | undefined;
+  model: string | undefined;
+  modelParameters: ModelParameters;
   mcpDisposers: Array<() => Promise<void>>;
 }
 
@@ -133,17 +135,22 @@ export class QoderSession {
   }
 
   async setConfigOption(params: v2.SetSessionConfigOptionRequest): Promise<v2.SetSessionConfigOptionResponse> {
-    const configOptions = await this.config.set(params, this.active?.query);
-    if (params.configId !== "mode") await this.syncQueryEffort();
+    const run = this.active;
+    const changingModel = params.configId === "model";
+    // Switch in place only when the worker carries no parameters from the old model.
+    const query = changingModel && run && Object.keys(run.modelParameters).length > 0 ? undefined : run?.query;
+    const configOptions = await this.config.set(params, query);
+    if (changingModel && query && run) run.model = this.config.modelOverride();
+    if (params.configId !== "mode") await this.syncQueryOptions();
     return { configOptions };
   }
 
-  private syncQueryEffort(): Promise<void> | undefined {
+  private syncQueryOptions(): Promise<void> | undefined {
     const run = this.active;
     if (!run) return;
-    // Reasoning effort is a launch flag. Compare with the running query so
-    // switching models or refreshing the catalog can also clear a stale flag.
-    this.pendingRestart = run.effort !== this.config.currentEffort();
+    this.pendingRestart =
+      run.model !== this.config.modelOverride() ||
+      !isDeepStrictEqual(run.modelParameters, this.config.modelParameters());
     if (this.pendingRestart && this.lastState.state === "idle") {
       this.pendingRestart = false;
       return this.stopQuery();
@@ -203,6 +210,7 @@ export class QoderSession {
   }
 
   private sendPrompt(params: v2.PromptRequest): string {
+    this.config.assertModelAvailable();
     const messageId = randomUUID();
     const text = promptText(params.prompt);
     const content: SDKContentBlock[] = [{ type: "text", text }, ...promptImages(params.prompt)];
@@ -261,14 +269,21 @@ export class QoderSession {
     const input = pushable<SDKUserMessage>({ objectMode: true });
     const permissionMode = this.config.permissionMode();
     const model = this.config.modelOverride();
-    const effort = this.config.currentEffort();
+    const modelParameters = this.config.modelParameters();
+    const { contextWindow, thinking, effort } = modelParameters;
+    const extraArgs = {
+      ...(contextWindow !== undefined ? { "context-window": String(contextWindow) } : {}),
+      ...(thinking !== undefined ? { thinking: thinking ? "enabled" : "disabled" } : {}),
+      ...(effort !== undefined ? { "reasoning-effort": effort } : {}),
+    };
     const { bridge, resumeId, systemPromptAppend } = this.settings;
     const options: Options = {
       auth: qodercliAuth(),
       transport: ProcessTransport.default,
       cwd: this.cwd,
       ...(resumeId || this.hasStarted ? { resume: resumeId ?? this.sessionId } : { sessionId: this.sessionId }),
-      permissionMode,
+      ...(permissionMode ? { permissionMode } : {}),
+      ...(permissionMode === "bypassPermissions" ? { allowDangerouslySkipPermissions: true } : {}),
       ...(model ? { model } : {}),
       includePartialMessages: true,
       includeShellProgress: true,
@@ -282,7 +297,7 @@ export class QoderSession {
             },
           }
         : {}),
-      ...(effort ? { extraArgs: { "reasoning-effort": effort } } : {}),
+      ...(Object.keys(extraArgs).length > 0 ? { extraArgs } : {}),
       canUseTool: makeCanUseTool({
         rootSessionId: this.sessionId,
         cwd: this.cwd,
@@ -322,7 +337,7 @@ export class QoderSession {
       "mcp:",
       Object.keys(options.mcpServers ?? {}),
     );
-    const run = { query: query({ prompt: input, options }), input, effort, mcpDisposers };
+    const run = { query: query({ prompt: input, options }), input, model, modelParameters, mcpDisposers };
     this.active = run;
     this.authExpired = false;
     this.subagents.cancelTask = (taskId) => {
@@ -337,10 +352,11 @@ export class QoderSession {
           init.models ?? this.config.modelCatalog(),
           init.models?.find((m) => m.isDefault)?.value,
           init.permissionMode,
+          init.permissionPolicy,
         );
         this.publishConfigOptions();
         this.reports.commands(init.commands ?? []);
-        void this.syncQueryEffort();
+        void this.syncQueryOptions();
       })
       .catch((error) => log("initializationResult failed", error));
     void this.runPump(run);
@@ -431,7 +447,10 @@ export class QoderSession {
         else if (message.subtype === "available_models_update") {
           this.config.updateModels((message as { models?: ModelInfo[] }).models ?? []);
           this.publishConfigOptions();
-          void this.syncQueryEffort();
+          void this.syncQueryOptions();
+        } else if (message.subtype === "permission_policy") {
+          this.config.updatePermissionPolicy(message.permissionPolicy);
+          this.publishConfigOptions();
         } else if (message.subtype === "compact_boundary") {
           this.reports.compaction(message.uuid ?? "compaction");
         } else if (message.subtype === "init") {
@@ -440,7 +459,12 @@ export class QoderSession {
         break;
       }
       case "result": {
-        this.reports.turnEnded(message, this.active?.query, this.config.modelCatalog());
+        this.reports.turnEnded(
+          message,
+          this.active?.query,
+          this.config.modelCatalog(),
+          this.active?.modelParameters.contextWindow,
+        );
         const usage = this.reports.idleUsage(message);
         if (this.cancelled) {
           this.closeTurn({ state: "idle", stopReason: "cancelled" });

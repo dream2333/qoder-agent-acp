@@ -2,6 +2,7 @@ import type * as v2 from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import type { ModelInfo, Query, SDKResultMessage, SlashCommand } from "@qoder-ai/qoder-agent-sdk";
 import type { Emitter } from "./emitter.js";
 import { log } from "./log.js";
+import { defaultContextWindow } from "./model-catalog.js";
 
 /** Usage, title, commands and compaction reports around a turn. */
 export class SessionReports {
@@ -39,18 +40,20 @@ export class SessionReports {
     });
   }
 
-  turnEnded(result: SDKResultMessage, query: Query | undefined, catalog: ModelInfo[] = []): void {
+  turnEnded(result: SDKResultMessage, query: Query | undefined, catalog: ModelInfo[], contextWindow?: number): void {
     const usage = result.usage as unknown as Record<string, number | undefined> | undefined;
     const input = usage?.input_tokens ?? 0;
     const cachedRead = usage?.cache_read_input_tokens ?? 0;
     const cachedWrite = usage?.cache_creation_input_tokens ?? 0;
-    // Qoder reports modelUsage.contextWindow as 0; the catalog's maxInputTokens
-    // plus the result's context_usage_ratio give the real occupancy.
+    // Older Qoder workers report 0 here. Use the running query's override or the catalog in that case.
     const modelUsage = (result as { modelUsage?: Record<string, { contextWindow?: number }> }).modelUsage ?? {};
     const resolvedModel = Object.keys(modelUsage)[0];
+    const model = catalog.find((m) => m.value === resolvedModel || m.modelId === resolvedModel);
     const size =
-      catalog.find((m) => m.value === resolvedModel || m.modelId === resolvedModel)?.maxInputTokens ??
-      Object.values(modelUsage).find((m) => m.contextWindow)?.contextWindow ??
+      Object.values(modelUsage).find((usage) => usage.contextWindow)?.contextWindow ??
+      contextWindow ??
+      defaultContextWindow(model) ??
+      model?.maxInputTokens ??
       0;
     const ratio = usage?.context_usage_ratio;
     const used = size > 0 && typeof ratio === "number" ? Math.round(ratio * size) : input + cachedRead + cachedWrite;

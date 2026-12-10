@@ -1,8 +1,9 @@
 import type * as v2 from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { AnnouncedChildren } from "../child-guard.js";
+import { SessionConfig } from "../config-options.js";
 import { QoderSession } from "../session.js";
-import { msg, setScript, setTitleGenerator } from "./harness.js";
+import { msg, permissionModes, setScript, setTitleGenerator } from "./harness.js";
 
 vi.mock("@qoder-ai/qoder-agent-sdk", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@qoder-ai/qoder-agent-sdk")>()),
@@ -23,6 +24,7 @@ function open(): QoderSession {
       requestElicitation: vi.fn(),
     },
     new AnnouncedChildren(),
+    { config: new SessionConfig([], permissionModes) },
   );
   return session;
 }
@@ -204,7 +206,7 @@ describe("session lifecycle", () => {
       await next;
       expect(launches).toEqual([
         { model: undefined, extraArgs: undefined },
-        { model: undefined, extraArgs: { "reasoning-effort": "high" } },
+        { model: "model-a", extraArgs: { "reasoning-effort": "high" } },
         { model: "model-b", extraArgs: undefined },
       ]);
     } finally {

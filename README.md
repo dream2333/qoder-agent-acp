@@ -25,13 +25,15 @@ If an existing registration points to `bin/claude-agent-acp`, you can switch its
 
 ### Configuration
 
-| Environment variable        | Effect                                                                                                                                          |
-| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| `QODERCLI_PATH`             | Path to the Qoder CLI executable. The adapter otherwise checks `qodercli` and `qoder` on PATH before falling back to SDK discovery.             |
-| `QODER_ACP_PERMISSION_MODE` | Initial permission mode. Values are `default`, `acceptEdits`, `auto`, and `bypassPermissions`. The client can change the mode during a session. |
-| `QODER_ACP_DEBUG_LOG`       | Optional diagnostic log. The adapter creates files with mode `0600` and only appends to regular files with no group or other permissions.       |
+| Environment variable        | Effect                                                                                                                                    |
+| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `QODERCLI_PATH`             | Path to the Qoder CLI executable. The adapter otherwise checks `qodercli` and `qoder` on PATH before falling back to SDK discovery.       |
+| `QODER_ACP_PERMISSION_MODE` | Optional initial permission mode override. The client lists the modes advertised by the installed Qoder CLI.                              |
+| `QODER_ACP_DEBUG_LOG`       | Optional diagnostic log. The adapter creates files with mode `0600` and only appends to regular files with no group or other permissions. |
 
-The model selector reads the catalog from your local Qoder CLI before the first prompt. Reasoning effort is available when the selected model advertises effort levels. A listed model can still fail at request time because account entitlements and quota are enforced by Qoder. If a request returns HTTP 403, try a model that works in the local CLI with the same sign-in. The quota view reflects the pools the Qoder SDK exposes.
+The model selector reads the local Qoder catalog before the first prompt and offers models the CLI reports as available. Model labels include the SDK's source value and published Credit reference multiplier when available. When the selected model supports them, the session offers context-window tiers, a thinking switch, and reasoning effort. Changes to these parameters apply to the next turn. Qoder enforces account entitlements and quota at request time, and the quota view reflects the pools exposed by the SDK.
+
+The adapter reads permission options from Qoder's native ACP session setup and applies SDK permission restrictions as the session runs. If the CLI cannot provide a permission list, the selector is omitted and Qoder applies its own permission policy.
 
 ## ACP support
 

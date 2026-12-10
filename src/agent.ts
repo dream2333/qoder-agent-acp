@@ -6,19 +6,21 @@ import { AccountPlane } from "./account.js";
 import { qoderAuthMethods } from "./auth.js";
 import { AnnouncedChildren, restrictedChild } from "./child-guard.js";
 import { SessionConfig } from "./config-options.js";
+import { agentInfo } from "./identity.js";
+import { discoverPermissionModes, type PermissionModeCatalog } from "./permission-modes.js";
 import { replaySession } from "./replay.js";
 import { QoderSession } from "./session.js";
 import type { Emitter } from "./emitter.js";
 import { log } from "./log.js";
 
-export function qoderAgentApp(): v2.AgentApp {
+export function qoderAgentApp(readPermissionModes = discoverPermissionModes): v2.AgentApp {
   let agent!: QoderAgent;
-  const caller = new v2.McpOverAcpCaller({ clientInfo: { name: "qoder-agent-acp", version: "0.1.0" } });
+  const caller = new v2.McpOverAcpCaller({ clientInfo: agentInfo });
   return (
     v2
-      .agent({ name: "qoder-agent-acp" })
+      .agent({ name: agentInfo.name })
       .onConnect((connection) => {
-        agent = new QoderAgent(connection.client, caller);
+        agent = new QoderAgent(connection.client, caller, readPermissionModes);
       })
       .onNotification(v2.methods.agent.mcp.message, caller.handleNotification)
       .onRequest(v2.methods.agent.initialize, ({ params }) => agent.initialize(params))
@@ -66,12 +68,14 @@ function systemPromptAppend(params: { systemPrompt?: v2.SystemPrompt | null }): 
 class QoderAgent implements Emitter {
   private readonly sessions = new Map<string, QoderSession>();
   private readonly resuming = new Map<string, Promise<v2.ResumeSessionResponse>>();
+  private readonly permissionModeRequests = new Map<string, Promise<PermissionModeCatalog | undefined>>();
   private readonly children = new AnnouncedChildren();
   readonly account: AccountPlane;
 
   constructor(
     private readonly ctx: v2.AgentContext,
     private readonly caller: v2.McpOverAcpCaller,
+    private readonly readPermissionModes: typeof discoverPermissionModes,
   ) {
     this.account = new AccountPlane(() => {
       for (const session of this.sessions.values()) {
@@ -99,8 +103,14 @@ class QoderAgent implements Emitter {
     });
   }
 
-  private async setupConfig(entries: v2.InitialSessionConfigOption[] = []): Promise<SessionConfig> {
-    const config = new SessionConfig(await this.account.models());
+  private async setupConfig(cwd: string, entries: v2.InitialSessionConfigOption[] = []): Promise<SessionConfig> {
+    let modes = this.permissionModeRequests.get(cwd);
+    if (!modes) {
+      modes = this.readPermissionModes(cwd).finally(() => this.permissionModeRequests.delete(cwd));
+      this.permissionModeRequests.set(cwd, modes);
+    }
+    const [models, permissionModes] = await Promise.all([this.account.models(), modes]);
+    const config = new SessionConfig(models, permissionModes);
     await config.applyInitial(entries);
     return config;
   }
@@ -127,7 +137,7 @@ class QoderAgent implements Emitter {
     log("initialize", JSON.stringify(params));
     return {
       protocolVersion: 2,
-      info: { name: "qoder-agent-acp", version: "0.1.0" },
+      info: agentInfo,
       capabilities: {
         session: {
           prompt: { image: {}, embeddedContext: {} },
@@ -150,7 +160,7 @@ class QoderAgent implements Emitter {
 
   async newSession(params: v2.NewSessionRequest): Promise<v2.NewSessionResponse> {
     const sessionId = randomUUID();
-    const config = await this.setupConfig(params.configOptions ?? []);
+    const config = await this.setupConfig(params.cwd, params.configOptions ?? []);
     this.sessions.set(sessionId, this.createSession(sessionId, params, config));
     log("session/new", sessionId, params.cwd, "mcp server count:", params.mcpServers?.length ?? 0);
     return { sessionId, configOptions: config.options() };
@@ -180,7 +190,7 @@ class QoderAgent implements Emitter {
     try {
       const info = await getSessionInfo(params.sessionId, { dir: params.cwd });
       if (!info) throw RequestError.invalidParams(`Session not found: ${params.sessionId}`);
-      const config = await this.setupConfig(params.configOptions ?? []);
+      const config = await this.setupConfig(params.cwd, params.configOptions ?? []);
       await this.openWithReplay(this.createSession(params.sessionId, params, config, params.sessionId));
       log("session resumed", params.sessionId);
       return { configOptions: config.options() };
@@ -206,7 +216,7 @@ class QoderAgent implements Emitter {
 
   async forkSession(params: v2.ForkSessionRequest): Promise<v2.ForkSessionResponse> {
     restrictedChild(this.children, params.sessionId);
-    const config = await this.setupConfig(params.configOptions ?? []);
+    const config = await this.setupConfig(params.cwd, params.configOptions ?? []);
     const result = await forkSession(params.sessionId, { dir: params.cwd });
     await this.openWithReplay(this.createSession(result.sessionId, params, config, result.sessionId));
     return { sessionId: result.sessionId, configOptions: config.options() };
@@ -269,7 +279,7 @@ class QoderAgent implements Emitter {
       const info = await getSessionInfo(params.sessionId, { dir: params.cwd });
       if (!info) throw RequestError.sessionNotFound(params.sessionId);
     }
-    return { configOptions: (await this.setupConfig()).options() };
+    return { configOptions: (await this.setupConfig(params.cwd)).options() };
   }
 
   async closeSession(params: { sessionId: string }): Promise<Record<string, never>> {

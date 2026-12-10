@@ -1,6 +1,6 @@
 {
   "name": "qoder-agent-acp",
-  "version": "0.1.0",
+  "version": "0.2.1",
   "private": true,
   "description": "Unofficial ACP v2 adapter for the Qoder Agent SDK",
   "type": "module",

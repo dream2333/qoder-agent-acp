@@ -5,6 +5,7 @@ import * as v2 from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { qoderAgentApp } from "../agent.js";
 import { log } from "../log.js";
+import { mockedPermissionDiscovery } from "./harness.js";
 
 vi.mock("@qoder-ai/qoder-agent-sdk", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@qoder-ai/qoder-agent-sdk")>()),
@@ -28,7 +29,7 @@ afterEach(() => {
 
 it("keeps MCP headers, URL credentials and environment values out of session logs", async () => {
   const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
-  const connection = v2.client().connect(qoderAgentApp());
+  const connection = v2.client().connect(qoderAgentApp(mockedPermissionDiscovery));
   try {
     await connection.agent.request(v2.methods.agent.initialize, {
       protocolVersion: 2,

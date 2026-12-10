@@ -1,37 +1,66 @@
 import type * as v2 from "@agentclientprotocol/sdk/experimental/v2/unstable";
-import type { ModelInfo, PermissionMode, Query } from "@qoder-ai/qoder-agent-sdk";
+import type { ModelInfo, PermissionMode, Query, SDKPermissionPolicy } from "@qoder-ai/qoder-agent-sdk";
 import { RequestError } from "@agentclientprotocol/sdk/experimental/v2";
+import {
+  canToggleThinking,
+  contextWindows,
+  defaultContextWindow,
+  defaultThinking,
+  modelChoices,
+  reasoningEfforts,
+} from "./model-catalog.js";
+import { permissionModeId, type PermissionModeCatalog } from "./permission-modes.js";
 
-const MODES: Array<{ value: PermissionMode; name: string; description: string }> = [
-  { value: "default", name: "Default", description: "Ask for permission on sensitive operations" },
-  { value: "acceptEdits", name: "Accept edits", description: "Auto-approve file edits" },
-  { value: "auto", name: "Auto", description: "Model-classified approvals" },
-  { value: "bypassPermissions", name: "Full access", description: "Skip permission checks" },
-];
+type ConfigOption = Pick<v2.SessionConfigOption, "configId" | "name" | "category"> &
+  (({ type: "select" } & v2.SessionConfigSelect) | ({ type: "boolean" } & v2.SessionConfigBoolean));
 
-type SelectOption = v2.SessionConfigOption & { type: "select"; options: v2.SessionConfigSelectOption[] };
+export interface ModelParameters {
+  contextWindow?: number;
+  thinking?: boolean;
+  effort?: string;
+}
 
-/** The model and mode config options of one session. */
+/** The configuration and launch overrides for one session. */
 export class SessionConfig {
-  private mode = (process.env.QODER_ACP_PERMISSION_MODE ?? "default") as PermissionMode;
-  private currentModel: string | undefined;
+  private mode: PermissionMode | undefined;
+  private disabledModes = new Set<PermissionMode>();
+  private model: ModelInfo | undefined;
   private modelSelected = false;
-  private modeSelected = false;
+  private contextWindow: number | undefined;
+  private thinking: boolean | undefined;
   private effort: string | undefined;
 
-  constructor(private models: ModelInfo[] = []) {
+  constructor(
+    private models: ModelInfo[] = [],
+    private readonly permissionModes?: PermissionModeCatalog,
+  ) {
+    const override = process.env.QODER_ACP_PERMISSION_MODE;
+    this.mode = override ? permissionModeId(override) : permissionModes?.currentMode;
     this.selectModel(undefined, false);
   }
 
-  seed(models: ModelInfo[], currentModel: string | undefined, mode: PermissionMode | undefined): void {
+  seed(
+    models: ModelInfo[],
+    currentModel: string | undefined,
+    mode: PermissionMode | undefined,
+    policy?: SDKPermissionPolicy,
+  ): void {
     this.models = models;
     this.selectModel(this.modelOverride(), this.modelSelected, currentModel);
-    if (mode && !this.modeSelected) this.mode = mode;
+    if (mode) this.mode = permissionModeId(mode);
+    if (policy) this.updatePermissionPolicy(policy);
+  }
+
+  updatePermissionPolicy(policy: SDKPermissionPolicy): void {
+    this.disabledModes = new Set(policy.disabledModes.map(permissionModeId));
+    // Let Qoder select an allowed mode when policy revokes the current choice.
+    if (this.mode && this.disabledModes.has(this.mode)) this.mode = undefined;
   }
 
   updateModels(models: ModelInfo[]): void {
+    const currentModel = this.model?.value;
     this.models = models;
-    this.selectModel(this.currentModel, this.modelSelected);
+    this.selectModel(currentModel, this.modelSelected);
   }
 
   async applyInitial(entries: v2.InitialSessionConfigOption[]): Promise<void> {
@@ -39,48 +68,63 @@ export class SessionConfig {
     for (const entry of entries) {
       if (seen.has(entry.configId)) throw RequestError.invalidParams(`Duplicate config option: ${entry.configId}`);
       seen.add(entry.configId);
-      if (entry.type !== "id" || typeof entry.value !== "string") continue;
-      const option = this.options().find((option) => option.configId === entry.configId);
-      if (option?.options.some((item) => item.value === entry.value)) {
-        await this.apply(entry.configId, entry.value, undefined);
+      await this.apply(entry);
+    }
+  }
+
+  private selectableModels(): ModelInfo[] {
+    return this.models.filter((model) => model.isEnabled !== false);
+  }
+
+  private selectModel(value: string | undefined, explicit: boolean, reportedModel?: string): void {
+    const selectable = this.selectableModels();
+    const preferred = selectable.find((model) => model.value === value);
+    const defaultModel =
+      this.models.find((item) => item.value === reportedModel) ?? this.models.find((item) => item.isDefault);
+    this.model =
+      preferred ??
+      selectable.find((item) => item.value === defaultModel?.value) ??
+      selectable.find((item) => item.isDefault) ??
+      selectable[0];
+    // Pin the fallback so the CLI does not resume with a model the catalog removed or disabled.
+    this.modelSelected =
+      this.model !== undefined &&
+      (explicit || defaultModel?.isEnabled === false || (value !== undefined && preferred === undefined));
+    if (!canToggleThinking(this.model)) this.thinking = undefined;
+    if (this.effort !== undefined && !reasoningEfforts(this.model).includes(this.effort)) this.effort = undefined;
+    if (this.contextWindow !== undefined) {
+      const windows = contextWindows(this.model);
+      if (windows.length < 2 || !windows.some((tier) => tier.value === String(this.contextWindow))) {
+        this.contextWindow = undefined;
       }
     }
   }
 
-  private selectModel(value: string | undefined, explicit: boolean, reportedModel?: string): void {
-    const preferred = this.models.find((model) => model.value === value);
-    const model =
-      preferred ??
-      this.models.find((item) => item.value === reportedModel) ??
-      this.models.find((item) => item.isDefault) ??
-      this.models[0];
-    this.currentModel = model?.value;
-    this.modelSelected = preferred !== undefined && explicit;
-    if (this.effort !== undefined && !model?.efforts?.includes(this.effort)) this.effort = undefined;
+  private thinkingEnabled(): boolean | undefined {
+    if (!canToggleThinking(this.model)) return undefined;
+    return this.thinking ?? defaultThinking(this.model);
   }
 
-  options(): SelectOption[] {
-    const options: SelectOption[] = [];
-    const [firstModel] = this.models;
-    if (firstModel) {
+  options(): ConfigOption[] {
+    const options: ConfigOption[] = [];
+    const model = this.model;
+    if (model) {
       options.push({
         configId: "model",
         name: "Model",
         category: "model",
         type: "select",
-        currentValue: this.currentModel ?? firstModel.value,
-        options: this.models.map((m) => ({
-          value: m.value,
-          name: m.displayName,
-          ...(m.description ? { description: m.description } : {}),
-        })),
+        currentValue: model.value,
+        options: modelChoices(this.selectableModels()),
       });
     }
-    const model = this.models.find((m) => m.value === this.currentModel);
-    const efforts = model?.efforts ?? [];
+    const thinking = this.thinkingEnabled();
+    const efforts = reasoningEfforts(model);
     const [firstEffort] = efforts;
-    if (firstEffort !== undefined) {
-      const declaredDefault = model?.defaultEffort;
+    if (thinking !== false && firstEffort !== undefined) {
+      const richEfforts = model?.thinking_config?.enabled?.efforts;
+      const declaredDefault =
+        model?.defaultEffort ?? Object.keys(richEfforts ?? {}).find((effort) => richEfforts?.[effort]?.is_default);
       options.push({
         configId: "effort",
         name: "Reasoning effort",
@@ -92,27 +136,69 @@ export class SessionConfig {
         options: efforts.map((e) => ({ value: e, name: e })),
       });
     }
-    options.push({
-      configId: "mode",
-      name: "Permission mode",
-      category: "mode",
-      type: "select",
-      currentValue: this.mode,
-      options: MODES.map((m) => ({ value: m.value, name: m.name, description: m.description })),
-    });
+    const windows = contextWindows(model);
+    const [firstWindow] = windows;
+    if (firstWindow && windows.length > 1) {
+      const preferred = String(this.contextWindow ?? defaultContextWindow(model));
+      options.push({
+        configId: "contextWindow",
+        name: "Context window",
+        category: "model_config",
+        type: "select",
+        currentValue: windows.some((tier) => tier.value === preferred) ? preferred : firstWindow.value,
+        options: windows,
+      });
+    }
+    if (thinking !== undefined) {
+      options.push({
+        configId: "thinking",
+        name: "Thinking",
+        category: "model_config",
+        type: "boolean",
+        currentValue: thinking,
+      });
+    }
+    const modes = this.permissionModes?.options.filter(({ value }) => !this.disabledModes.has(value));
+    const mode = this.mode ?? this.permissionModes?.currentMode;
+    if (mode && modes?.some(({ value }) => value === mode)) {
+      options.push({
+        configId: "mode",
+        name: "Permission mode",
+        category: "mode",
+        type: "select",
+        currentValue: mode,
+        options: modes,
+      });
+    }
     return options;
   }
 
   currentEffort(): string | undefined {
-    return this.effort;
+    return this.thinkingEnabled() === false ? undefined : this.effort;
   }
 
-  permissionMode(): PermissionMode {
+  modelParameters(): ModelParameters {
+    const effort = this.currentEffort();
+    return {
+      ...(this.contextWindow !== undefined ? { contextWindow: this.contextWindow } : {}),
+      ...(this.thinking !== undefined ? { thinking: this.thinking } : {}),
+      ...(effort !== undefined ? { effort } : {}),
+    };
+  }
+
+  permissionMode(): PermissionMode | undefined {
     return this.mode;
   }
 
   modelOverride(): string | undefined {
-    return this.modelSelected ? this.currentModel : undefined;
+    const hasParameters =
+      this.contextWindow !== undefined || this.thinking !== undefined || this.currentEffort() !== undefined;
+    return this.modelSelected || hasParameters ? this.model?.value : undefined;
+  }
+
+  assertModelAvailable(): void {
+    if (!this.model && this.models.length > 0)
+      throw RequestError.invalidParams("No Qoder model is currently available");
   }
 
   modelCatalog(): ModelInfo[] {
@@ -120,34 +206,48 @@ export class SessionConfig {
   }
 
   async set(params: v2.SetSessionConfigOptionRequest, query: Query | undefined): Promise<v2.SessionConfigOption[]> {
-    if (params.type !== "id" || typeof params.value !== "string") {
-      throw RequestError.invalidParams(`Unsupported config value type: ${params.type}`);
+    if (!(await this.apply(params, query))) {
+      const unavailable =
+        params.configId === "model" &&
+        this.models.some((model) => model.value === params.value && model.isEnabled === false);
+      throw RequestError.invalidParams(
+        unavailable
+          ? `Unavailable model: ${String(params.value)}`
+          : `Invalid value for config option: ${params.configId}`,
+      );
     }
-    await this.apply(params.configId, params.value, query);
     return this.options();
   }
 
-  private async apply(configId: string, value: string, query: Query | undefined): Promise<void> {
+  private async apply(
+    { configId, type, value }: { configId: string; type: string; value?: unknown },
+    query?: Query,
+  ): Promise<boolean> {
+    const option = this.options().find((item) => item.configId === configId);
+    if (option?.type === "boolean" && type === "boolean" && typeof value === "boolean") {
+      this.thinking = value;
+      return true;
+    }
+    if (option?.type !== "select" || type !== "id" || typeof value !== "string") return false;
+    const selected = configId === "mode" ? permissionModeId(value) : value;
+    const allowed = option.options.some((item) =>
+      "value" in item ? item.value === selected : item.options.some((choice) => choice.value === selected),
+    );
+    if (!allowed) return false;
     if (configId === "model") {
-      if (!this.models.some((m) => m.value === value)) {
-        throw RequestError.invalidParams(`Unknown model: ${value}`);
-      }
       await query?.setModel(value);
       this.selectModel(value, true);
     } else if (configId === "effort") {
-      const model = this.models.find((m) => m.value === this.currentModel);
-      if (!(model?.efforts ?? []).includes(value)) {
-        throw RequestError.invalidParams(`Unknown effort for ${this.currentModel}: ${value}`);
-      }
       this.effort = value;
+    } else if (configId === "contextWindow") {
+      this.contextWindow = Number(value);
     } else if (configId === "mode") {
-      const mode = MODES.find((m) => m.value === value);
-      if (!mode) throw RequestError.invalidParams(`Unknown mode: ${value}`);
-      await query?.setPermissionMode(mode.value);
-      this.mode = mode.value;
-      this.modeSelected = true;
+      const mode = permissionModeId(value);
+      await query?.setPermissionMode(mode);
+      this.mode = this.disabledModes.has(mode) ? undefined : mode;
     } else {
-      throw RequestError.invalidParams(`Unknown config option: ${configId}`);
+      return false;
     }
+    return true;
   }
 }

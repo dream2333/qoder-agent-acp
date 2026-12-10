@@ -3,6 +3,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprot
 import type { McpOverAcpCaller, HasConnectionContext } from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import type * as v2 from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import type { McpServerConfig } from "@qoder-ai/qoder-agent-sdk";
+import { agentInfo } from "./identity.js";
 import { log } from "./log.js";
 
 export interface McpBridgeDeps {
@@ -69,7 +70,7 @@ function acpBridge(server: v2.McpServerAcp, deps: McpBridgeDeps): McpServerConfi
         params: {
           protocolVersion: "2026-07-28",
           capabilities: {},
-          clientInfo: { name: "qoder-agent-acp", version: "0.1.0" },
+          clientInfo: agentInfo,
         },
       });
       if (closed) throw new Error("ACP MCP bridge is closed");
@@ -118,7 +119,7 @@ function acpBridge(server: v2.McpServerAcp, deps: McpBridgeDeps): McpServerConfi
             ...(params._meta as Record<string, unknown> | undefined),
             "io.modelcontextprotocol/protocolVersion": version,
             "io.modelcontextprotocol/clientCapabilities": {},
-            "io.modelcontextprotocol/clientInfo": { name: "qoder-agent-acp", version: "0.1.0" },
+            "io.modelcontextprotocol/clientInfo": agentInfo,
           },
         }
       : params;

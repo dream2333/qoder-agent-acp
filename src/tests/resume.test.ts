@@ -1,7 +1,7 @@
 import * as v2 from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { qoderAgentApp } from "../agent.js";
-import { msg } from "./harness.js";
+import { mockedPermissionDiscovery, msg } from "./harness.js";
 
 const sdk = vi.hoisted(() => ({ getSessionMessages: vi.fn<() => Promise<unknown[]>>() }));
 vi.mock("@qoder-ai/qoder-agent-sdk", async (importOriginal) => ({
@@ -15,7 +15,11 @@ vi.mock("@qoder-ai/qoder-agent-sdk", async (importOriginal) => ({
 const sessionId = "resume-test";
 const params = { sessionId, cwd: "/tmp" };
 const onUpdate = vi.fn();
-const connect = () => v2.client().onNotification(v2.methods.client.session.update, onUpdate).connect(qoderAgentApp());
+const connect = () =>
+  v2
+    .client()
+    .onNotification(v2.methods.client.session.update, onUpdate)
+    .connect(qoderAgentApp(mockedPermissionDiscovery));
 let connection: ReturnType<typeof connect>;
 
 beforeEach(async () => {
