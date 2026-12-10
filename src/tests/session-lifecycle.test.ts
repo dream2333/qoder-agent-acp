@@ -86,6 +86,35 @@ describe("session lifecycle", () => {
     );
   });
 
+  it("retries on the active query when an effort restart interrupts title generation", async () => {
+    const current = open();
+    const title = Promise.withResolvers<string>();
+    const finish = gate();
+    const generate = vi.fn(() => Promise.resolve("New title")).mockReturnValueOnce(title.promise);
+    const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+    setTitleGenerator(generate);
+    setScript(async (ctx) => {
+      await ctx.promptReceived(1);
+      ctx.emit(msg.result());
+      if (ctx.options.resume === undefined) await finish.promise;
+    });
+
+    try {
+      await current.prompt(prompt("first"));
+      await vi.waitFor(() => expect(generate).toHaveBeenCalledTimes(1));
+      await current.setConfigOption({ sessionId, configId: "effort", type: "id", value: "high" });
+      title.reject(new Error("Transport closed"));
+      await current.prompt(prompt("after restart"));
+      await vi.waitFor(() =>
+        expect(updates).toContainEqual({ sessionUpdate: "session_info_update", title: "New title" }),
+      );
+      expect(generate.mock.calls).toHaveLength(2);
+      expect(stderr.mock.calls.some(([, message]) => message === "title generation failed")).toBe(false);
+    } finally {
+      finish.release();
+    }
+  });
+
   it("rejects queued prompts on close and never emits another running state", async () => {
     const current = open();
     const finish = gate();

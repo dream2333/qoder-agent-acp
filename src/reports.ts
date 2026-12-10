@@ -5,9 +5,9 @@ import { log } from "./log.js";
 
 /** Usage, title, commands and compaction reports around a turn. */
 export class SessionReports {
-  private titleSent = false;
+  private titleFinished = false;
   private titleSource = "";
-  private closed = false;
+  private titleQuery: Query | undefined;
 
   constructor(
     private readonly sessionId: string,
@@ -19,7 +19,11 @@ export class SessionReports {
   }
 
   close(): void {
-    this.closed = true;
+    this.titleQuery = undefined;
+  }
+
+  retireQuery(query: Query): void {
+    if (this.titleQuery === query) this.titleQuery = undefined;
   }
 
   commands(commands: SlashCommand[]): void {
@@ -59,19 +63,23 @@ export class SessionReports {
         ...(typeof credits === "number" && credits > 0 ? { cost: { amount: credits, currency: "credits" } } : {}),
       });
     }
-    if (!this.closed && !this.titleSent && query) {
-      this.titleSent = true;
-      void query
-        .generateSessionTitle(this.titleSource || "Session")
-        .then((title) => {
-          if (!this.closed && typeof title === "string" && title.length > 0) {
-            this.emitter.send(this.sessionId, { sessionUpdate: "session_info_update", title });
-          }
-        })
-        .catch((error) => {
-          // The SDK rejects pending title requests when the session closes its transport.
-          if (!this.closed) log("title generation failed", error);
-        });
+    if (!this.titleFinished && !this.titleQuery && query) void this.generateTitle(query);
+  }
+
+  private async generateTitle(query: Query): Promise<void> {
+    this.titleQuery = query;
+    try {
+      const title = await query.generateSessionTitle(this.titleSource || "Session");
+      if (this.titleQuery === query && typeof title === "string" && title.length > 0) {
+        this.emitter.send(this.sessionId, { sessionUpdate: "session_info_update", title });
+      }
+    } catch (error) {
+      if (this.titleQuery === query) log("title generation failed", error);
+    } finally {
+      if (this.titleQuery === query) {
+        this.titleFinished = true;
+        this.titleQuery = undefined;
+      }
     }
   }
 

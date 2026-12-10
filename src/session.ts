@@ -165,9 +165,10 @@ export class QoderSession {
     return undefined;
   }
 
-  private stopQuery(): Promise<void> {
+  private stopQuery({ unexpected = false } = {}): Promise<void> {
     const run = this.active;
     if (!run) return this.stopping ?? Promise.resolve();
+    if (!unexpected) this.reports.retireQuery(run.query);
     this.active = undefined;
     run.input.end();
     this.stopping = Promise.resolve()
@@ -368,7 +369,7 @@ export class QoderSession {
       failure = error instanceof Error ? error.message : String(error);
     }
     if (this.active !== run) return;
-    void this.stopQuery();
+    void this.stopQuery({ unexpected: true });
     if (this.lastState.state === "running") {
       this.closeTurn(
         this.cancelled
