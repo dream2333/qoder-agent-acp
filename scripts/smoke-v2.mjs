@@ -129,12 +129,33 @@ await withWorkspace(async (workspace) => {
         text: "用 Bash 工具执行这条命令并把最后一行输出告诉我：for i in $(seq 1 8); do echo line-$i; sleep 1; done。必须真的执行。",
       },
     ]);
-    const progressUpdates = events
+    const shellUpdates = events
       .slice(beforeProgress)
-      .filter((e) => e.update.sessionUpdate === "tool_call_update" && e.update.content && !e.update.status);
-    console.log("shell preview replacements:", progressUpdates.length);
-    check("bash ran to completion", /line-8/.test(rootText()));
-    check("shell preview replacement updates observed", progressUpdates.length > 0);
+      .filter((e) => e.sid === sessionId)
+      .map((e) => e.update);
+    const bash = shellUpdates.find((update) => update.name === "Bash" && update.rawInput?.command?.includes("line-"));
+    const completed = shellUpdates.find(
+      (update) => update.toolCallId === bash?.toolCallId && update.status === "completed",
+    );
+    const terminal = completed?.content?.find((content) => content.type === "terminal");
+    const snapshots = shellUpdates.filter(
+      (update) =>
+        update.sessionUpdate === "terminal_update" && update.terminalId === terminal?.terminalId && update.output,
+    );
+    const decode = (update) => Buffer.from(update.output.data, "base64").toString("utf8");
+    console.log("shell terminal snapshots:", snapshots.length);
+    check(
+      "running Bash previews reach the linked terminal",
+      snapshots.some(
+        (update) => !update.exitStatus && decode(update).includes("line-1") && !decode(update).includes("line-8"),
+      ),
+    );
+    const finalSnapshot = snapshots.at(-1);
+    check(
+      "Bash terminal keeps final output and exit code",
+      finalSnapshot?.exitStatus?.exitCode === 0 &&
+        decode(finalSnapshot).trim() === Array.from({ length: 8 }, (_, index) => `line-${index + 1}`).join("\n"),
+    );
 
     const beforeCancel = events.length;
     const idleAfterCancel = nextIdle();

@@ -109,6 +109,7 @@ describe("acp scenarios", () => {
         ctx.emit(msg.taskStarted("task1", "call_agent1", "count files", "count them"));
         ctx.emit(msg.assistantText("c1", "child working", "call_agent1"));
         ctx.emit(msg.toolUse("c2", "call_bash_child", "Bash", { command: "ls" }, "call_agent1"));
+        ctx.emit(msg.toolProgress("call_bash_child", "5 files", { parent: "call_agent1" }));
         ctx.emit(msg.toolResult("c3", "call_bash_child", "5 files", "call_agent1"));
         ctx.emit(msg.taskNotification("task1", "completed"));
         ctx.emit(msg.toolResult("u1", "call_agent1", "5 files found"));
@@ -442,6 +443,13 @@ describe("acp scenarios", () => {
         (e) => e.params.sessionId === announce.sessionId && e.params.update.sessionUpdate === "agent_message_chunk",
       );
       expect(childTexts.length).toBe(2);
+      expect(updates).toContainEqual({
+        sessionUpdate: "terminal_update",
+        terminalId: "call_bash_child",
+        command: "ls",
+        output: { data: Buffer.from("5").toString("base64") },
+        exitStatus: {},
+      });
       expect(updates.some((u) => u.sessionUpdate === "session_message" && u.messageId === "call_agent1:reply")).toBe(
         true,
       );
@@ -868,27 +876,66 @@ describe("acp scenarios", () => {
   it("tool-progress-replacement", async () => {
     const output = await runScenario({
       script: async (ctx) => {
+        ctx.emit(msg.toolProgress("call_bash1", "hello ", { seq: 1 }));
         ctx.emit(msg.toolUse("a1", "call_bash1", "Bash", { command: "long-task" }));
-        ctx.emit(msg.toolProgress("call_bash1", "hello ", { seq: 1 }));
         ctx.emit(msg.toolProgress("call_bash1", "hello world", { seq: 2 }));
-        ctx.emit(msg.toolProgress("call_bash1", "hello world", { seq: 2 }));
-        ctx.emit(msg.toolProgress("call_bash1", "hello ", { seq: 1 }));
-        ctx.emit(msg.toolProgress("call_bash1", "hello world!", { seq: 4 }));
-        ctx.emit(msg.toolResult("u1", "call_bash1", "hello world!"));
-        ctx.emit(msg.toolProgress("call_bash1", "late frame", { seq: 5 }));
+        ctx.emit(msg.toolProgress("call_bash1", "hello world", { seq: 4 }));
+        ctx.emit(msg.toolProgress("call_bash1", "stale", { seq: 3 }));
+        ctx.emit(msg.toolProgress("call_bash1", "…尾部", { seq: 5, phase: "ended" }));
+        ctx.emit({
+          ...msg.toolResult("u1", "call_bash1", "Exit code 3", null, true),
+          tool_use_result: { stdout: "hello world\n尾部\n", stderr: "error", exitCode: 3, processStarted: true },
+        });
+        ctx.emit(msg.toolProgress("call_bash1", "late frame", { seq: 6 }));
         ctx.emit(msg.result());
       },
     });
-    expect(output).not.toContain("tool_call_content_chunk");
-    expect(output).not.toContain("late frame");
-    const previews = output
+    expect(output).not.toContain("terminal_output_chunk");
+    const updates = output
+      .trim()
       .split("\n")
-      .filter(
-        (line) => line.includes('"tool_call_update"') && line.includes('"content"') && !line.includes('"status"'),
-      );
-    expect(previews.length).toBe(3);
-    expect(previews[2]).toContain("hello world!");
+      .map((line) => JSON.parse(line).params?.update);
+    const previews = updates.filter((update) => update?.sessionUpdate === "terminal_update");
+    expect(previews.map((update) => update.command).filter(Boolean)).toEqual(["long-task"]);
+    expect(
+      previews.filter((update) => update.output).map((update) => Buffer.from(update.output.data, "base64").toString()),
+    ).toEqual(["hello ", "hello world", "…尾部", "hello world\n尾部\nerror"]);
+    expect(previews.at(-1)?.exitStatus).toEqual({ exitCode: 3 });
+    expect(updates).toContainEqual(
+      expect.objectContaining({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "call_bash1",
+        status: "failed",
+        content: [{ type: "terminal", terminalId: "call_bash1" }],
+      }),
+    );
     await snapshot("tool-progress-replacement", output);
+  });
+
+  it("keeps a background Bash terminal running after its tool call completes", async () => {
+    const output = await runScenario({
+      script: async (ctx) => {
+        ctx.emit(msg.toolUse("a1", "background-bash", "Bash", { command: "long-task", run_in_background: true }));
+        ctx.emit({
+          ...msg.toolResult("u1", "background-bash", "running in the background"),
+          tool_use_result: {
+            kind: "backgrounded",
+            pid: 1024,
+            taskId: "task-bash",
+            command: "long-task",
+            initialOutput: "",
+          },
+        });
+        ctx.emit(msg.toolProgress("background-bash", "done", { phase: "ended" }));
+        ctx.emit(msg.result());
+      },
+    });
+    const lines = output.trim().split("\n");
+    const completed = lines.findIndex((line) => line.includes('"toolCallId":"background-bash","status":"completed"'));
+    const exited = lines.findIndex((line) => line.includes('"exitStatus":{}'));
+    expect(completed).toBeGreaterThan(-1);
+    expect(exited).toBeGreaterThan(completed);
+    expect(lines[exited]).toContain(Buffer.from("done").toString("base64"));
   });
 
   it("plan-removed", async () => {

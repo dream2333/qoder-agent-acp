@@ -34,7 +34,7 @@ The model selector reflects the catalog reported by your local CLI. Reasoning ef
 ## ACP support
 
 - Sessions can be resumed, listed, forked, renamed, and deleted. The adapter replays the transcript and subagent activity.
-- Tool updates include permission requests, edit diffs, shell progress, plan steps, and elicitation forms. Cancellation is available for a full turn and individual subagent launches.
+- Tool updates include permission requests, edit diffs, display-only terminals for Bash output, plan steps, and elicitation forms. Cancellation is available for a full turn and individual subagent launches.
 - Sessions support image prompts, additional workspace directories, and appending to the Qoder system prompt.
 - The adapter passes stdio and HTTP MCP servers to the SDK. For T3 Code, register its tools through the client's stdio bridge.
 - Account status, usage pools, and custom providers are backed by the corresponding Qoder SDK operations.

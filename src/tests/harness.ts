@@ -333,7 +333,7 @@ export const msg = {
   toolProgress: (
     toolUseId: string,
     output: string,
-    opts: { execution?: string; seq?: number; parent?: string | null } = {},
+    opts: { execution?: string; seq?: number; parent?: string | null; phase?: "running" | "ended" } = {},
   ) => ({
     type: "tool_progress",
     uuid: `tp-${toolUseId}-${opts.seq ?? output.length}`,
@@ -344,6 +344,7 @@ export const msg = {
     elapsed_time_seconds: 1,
     execution_id: opts.execution ?? "exec-1",
     progress_sequence: opts.seq ?? 1,
+    phase: opts.phase,
     output,
   }),
 };

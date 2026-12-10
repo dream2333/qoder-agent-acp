@@ -1,6 +1,7 @@
 import type * as v2 from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import type { SDKAssistantMessage, SDKUserMessage } from "@qoder-ai/qoder-agent-sdk";
 import { diffContent, editDiff } from "./diff.js";
+import type { ShellTerminals } from "./shell-terminals.js";
 import type { StreamLedger } from "./stream.js";
 
 const TOOL_KINDS: Record<string, v2.ToolKind> = {
@@ -73,9 +74,17 @@ export function mapMessage(
   message: SDKAssistantMessage | SDKUserMessage,
   sessionId: string,
   emitted: Set<string>,
-  ledger?: StreamLedger,
-  cwd?: string,
-  isSuppressed?: (toolCallId: string) => boolean,
+  {
+    ledger,
+    cwd,
+    isSuppressed,
+    shell,
+  }: {
+    ledger?: StreamLedger;
+    cwd?: string;
+    isSuppressed?: (toolCallId: string) => boolean;
+    shell?: ShellTerminals;
+  } = {},
 ): v2.SessionUpdate[] {
   const updates: v2.SessionUpdate[] = [];
   const messageId = (message.type === "assistant" ? ledger?.messageId() : undefined) ?? message.uuid ?? sessionId;
@@ -116,12 +125,19 @@ export function mapMessage(
         content: { type: "text", text },
       });
     } else if (type === "tool_use" && typeof block.id === "string" && typeof block.name === "string") {
-      if (emitted.has(block.id) || isSuppressed?.(block.id)) continue;
-      emitted.add(block.id);
       const input = (block.input ?? {}) as Record<string, unknown>;
+      if (isSuppressed?.(block.id)) continue;
+      const terminal = block.name === "Bash" ? shell?.noteCall(block.id, input.command, updates) : undefined;
+      const body = terminal ? { content: [{ type: "terminal" as const, ...terminal }] } : {};
+      if (emitted.has(block.id)) {
+        if (terminal) updates.push({ sessionUpdate: "tool_call_update", toolCallId: block.id, ...body });
+        continue;
+      }
+      emitted.add(block.id);
       updates.push({
         sessionUpdate: "tool_call_update",
         ...describeToolCall(block.id, block.name, input, cwd),
+        ...body,
         status: "in_progress",
         _meta: { claudeCode: { toolName: block.name } },
       });
@@ -129,11 +145,13 @@ export function mapMessage(
       if (isSuppressed?.(block.tool_use_id)) continue;
       const failed = block.is_error === true;
       const text = textOf(block.content);
+      const result = message.type === "user" && content.length === 1 ? message.tool_use_result : undefined;
+      const terminal = shell?.finish(block.tool_use_id, text, failed, result, updates);
       updates.push({
         sessionUpdate: "tool_call_update",
         toolCallId: block.tool_use_id,
         status: failed ? "failed" : "completed",
-        content: text.length > 0 ? [{ type: "content", content: { type: "text", text } }] : [],
+        content: terminal ? [terminal] : text.length > 0 ? [{ type: "content", content: { type: "text", text } }] : [],
         rawOutput: block.content,
       });
     }

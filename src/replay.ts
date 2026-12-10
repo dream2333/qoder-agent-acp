@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { getSessionMessages, getSubagentMessages, listSubagents, type SessionMessage } from "@qoder-ai/qoder-agent-sdk";
 import type { SDKAssistantMessage, SDKUserMessage } from "@qoder-ai/qoder-agent-sdk";
 import { mapMessage } from "./sdk-to-acp.js";
+import { ShellTerminals } from "./shell-terminals.js";
 import { sendSessionMessage, type Emitter } from "./emitter.js";
 import { log } from "./log.js";
 
@@ -77,6 +78,7 @@ export async function replaySession(deps: {
     if (meta.toolUseId) byLaunch.set(meta.toolUseId, meta);
   }
   const emitted = new Set<string>();
+  const shell = new ShellTerminals();
   const replayed = new Set<string>();
 
   const replayChild = async (meta: SubagentMeta): Promise<void> => {
@@ -96,8 +98,9 @@ export async function replaySession(deps: {
     });
     if (meta.prompt) sendSessionMessage(emitter, sessionId, childSessionId, meta.toolUseId, meta.prompt);
     const childEmitted = new Set<string>();
+    const childShell = new ShellTerminals();
     for (const message of childMessages) {
-      for (const update of mapMessage(asSdkMessage(message), childSessionId, childEmitted)) {
+      for (const update of mapMessage(asSdkMessage(message), childSessionId, childEmitted, { shell: childShell })) {
         emitter.send(childSessionId, update);
       }
     }
@@ -113,7 +116,7 @@ export async function replaySession(deps: {
 
   for (const message of messages) {
     const sdk = asSdkMessage(message);
-    for (const update of mapMessage(sdk, sessionId, emitted)) {
+    for (const update of mapMessage(sdk, sessionId, emitted, { shell })) {
       emitter.send(sessionId, update);
     }
     // Launch calls: announce and replay the child right after the call appears.
