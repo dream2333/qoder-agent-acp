@@ -40,6 +40,7 @@ export function qoderAgentApp(): v2.AgentApp {
     )
     .onRequest(v2.methods.agent.session.list, ({ params }) => agent.listSessions(params))
     .onRequest(v2.methods.agent.session.setTitle, ({ params }) => agent.setTitle(params))
+    .onRequest(v2.methods.agent.toolCall.cancel, ({ params }) => agent.cancelToolCall(params))
     .onRequest(v2.methods.agent.session.status, ({ params }) => agent.sessionStatus(params))
     .onRequest(v2.methods.agent.session.options, ({ params }) => agent.sessionOptions(params))
     .onRequest(v2.methods.agent.auth.login, ({ params }) => agent.accountLogin(params))
@@ -335,6 +336,10 @@ class QoderAgent implements Emitter {
       return;
     }
     void this.sessions.get(sessionId)?.cancel();
+  }
+
+  cancelToolCall(params: v2.CancelToolCallRequest): v2.CancelToolCallResponse {
+    return this.session(params.sessionId).cancelToolCall(params.toolCallId);
   }
 
   private session(sessionId: string): QoderSession {

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import type * as v2 from "@agentclientprotocol/sdk/experimental/v2/unstable";
+import { RequestError } from "@agentclientprotocol/sdk/experimental/v2";
 import {
   ProcessTransport,
   qodercliAuth,
@@ -203,6 +204,13 @@ export class QoderSession {
 
   async cancelChild(childSessionId: string): Promise<void> {
     await this.subagents.cancelChild(childSessionId);
+  }
+
+  cancelToolCall(toolCallId: string): Record<string, never> {
+    if (!this.subagents.cancelLaunch(toolCallId)) {
+      throw RequestError.invalidParams(`Tool call is unknown, final or not cancellable: ${toolCallId}`);
+    }
+    return {};
   }
 
   async dispose(): Promise<void> {

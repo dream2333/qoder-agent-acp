@@ -727,4 +727,44 @@ describe("acp scenarios", () => {
     expect(output).toContain('"plan_removed"');
     await snapshot("plan-removed", output);
   });
+
+  it("tool-call-cancel", async () => {
+    let cancellable = false;
+    const output = await runScenario({
+      onUpdate: (params) => {
+        const update = params.update as {
+          sessionUpdate?: string;
+          toolCallId?: string;
+          capabilities?: { cancel?: unknown };
+        };
+        if (
+          update.sessionUpdate === "tool_call_update" &&
+          update.toolCallId === "call_agent1" &&
+          update.capabilities?.cancel
+        ) {
+          cancellable = true;
+        }
+      },
+      script: async (ctx) => {
+        ctx.emit(msg.toolUse("a1", "call_agent1", "Agent", { description: "d", prompt: "p" }));
+        ctx.emit(msg.taskStarted("task1", "call_agent1", "d", "p"));
+        const taskId = await ctx.stopped;
+        expect(taskId).toBe("task1");
+        ctx.emit(msg.taskNotification("task1", "stopped"));
+        ctx.emit(msg.toolResult("u1", "call_agent1", "stopped work", null, true));
+        ctx.emit(msg.result());
+      },
+      afterPrompt: async (ctx, sessionId) => {
+        await expectError(
+          ctx.request(v2.methods.agent.toolCall.cancel, { sessionId, toolCallId: "unknown-call" }),
+          /not cancellable/,
+        );
+        while (!cancellable) await new Promise((resolve) => setTimeout(resolve, 5));
+        await ctx.request(v2.methods.agent.toolCall.cancel, { sessionId, toolCallId: "call_agent1" });
+      },
+    });
+    expect(output).toContain('"capabilities":{"cancel":{}}');
+    expect(output).toContain('"status":"cancelled"');
+    await snapshot("tool-call-cancel", output);
+  });
 });

@@ -154,6 +154,7 @@ export class Subagents {
         sessionUpdate: "tool_call_update",
         toolCallId: launchId,
         status: failed ? "failed" : "completed",
+        capabilities: { cancel: null },
         _meta: { claudeCode: { toolResponse: { isAsync: true } } },
       });
       return;
@@ -191,6 +192,14 @@ export class Subagents {
     this.cancelTask?.(child.taskId);
   }
 
+  /** tool_call/cancel on a launch call: stop its task. False when not cancellable. */
+  cancelLaunch(launchId: string): boolean {
+    const child = this.byLaunch.get(launchId);
+    if (!child?.taskId || child.finished) return false;
+    this.cancelTask?.(child.taskId);
+    return true;
+  }
+
   /** Wired by the session once its query exists. */
   cancelTask: ((taskId: string) => void) | undefined;
 
@@ -217,6 +226,12 @@ export class Subagents {
       state: { state: "running" },
     });
     this.children.add(child.sessionId, this.rootSessionId);
+    // The launch tool call becomes cancellable once its task is known.
+    this.emitter.send(this.rootSessionId, {
+      sessionUpdate: "tool_call_update",
+      toolCallId: child.launchId,
+      capabilities: { cancel: {} },
+    });
     this.emitter.send(child.sessionId, { sessionUpdate: "state_update", state: "running" });
     if (child.prompt) {
       // The launch prompt in both transcripts, linked by the launch's id.
@@ -295,7 +310,13 @@ export class Subagents {
     this.emitter.send(this.rootSessionId, {
       sessionUpdate: "tool_call_update",
       toolCallId: child.launchId,
-      status: child.terminal.stopReason === "end_turn" ? "completed" : "failed",
+      status:
+        child.terminal.stopReason === "end_turn"
+          ? "completed"
+          : child.terminal.stopReason === "cancelled"
+            ? "cancelled"
+            : "failed",
+      capabilities: { cancel: null },
       ...(text.length > 0 ? { content: [{ type: "content", content: { type: "text", text } }] } : {}),
     });
   }

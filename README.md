@@ -53,7 +53,8 @@ Settings → Providers → ACP Registry → add a **Local command** with
 - ACP v2 baseline: initialize / session new / prompt / cancel / close / update
 - Native subagent sessions (subagents RFD): announce-before-traffic, paired
   launch/reply `session_message`, `requires_action`, background children,
-  per-child cancel via `Query.stopTask`
+  per-child cancel via `Query.stopTask`; launch tool calls advertise
+  `capabilities.cancel` and serve `tool_call/cancel` while running
 - Streaming text/thinking with duplicate-safe consolidated-block merging
 - Image attachments (base64 payload or URL) forwarded to the CLI as image
   content blocks; `additionalDirectories` session roots passed to the query
@@ -91,6 +92,9 @@ Settings → Providers → ACP Registry → add a **Local command** with
 ## Known limits
 
 - `session/archive` / `session/unarchive`: the Qoder SDK has no archive API.
+- `tool_call/cancel` for ordinary tools: the SDK has no per-tool cancel
+  primitive (only whole-turn interrupt and subagent `stopTask`); only
+  subagent launch calls advertise the cancel capability.
 - Audio prompt input and client-side terminals: the SDK runs its own tools
   and accepts no audio blocks.
 
