@@ -3,7 +3,8 @@ import * as path from "node:path";
 import { getSessionMessages, getSubagentMessages, listSubagents, type SessionMessage } from "@qoder-ai/qoder-agent-sdk";
 import type { SDKAssistantMessage, SDKUserMessage } from "@qoder-ai/qoder-agent-sdk";
 import { mapMessage } from "./sdk-to-acp.js";
-import { log, type Emitter } from "./utils.js";
+import type { Emitter } from "./emitter.js";
+import { log } from "./log.js";
 
 interface SubagentMeta {
   agentId: string;

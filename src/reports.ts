@@ -1,6 +1,7 @@
 import type * as v2 from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import type { ModelInfo, Query, SDKResultMessage, SlashCommand } from "@qoder-ai/qoder-agent-sdk";
-import { log, type Emitter } from "./utils.js";
+import type { Emitter } from "./emitter.js";
+import { log } from "./log.js";
 
 /** Usage, title, commands and compaction reports around a turn. */
 export class SessionReports {

@@ -1,6 +1,6 @@
 import type * as v2 from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import type { ElicitationResult, OnElicitation } from "@qoder-ai/qoder-agent-sdk";
-import { log } from "./utils.js";
+import { log } from "./log.js";
 
 export interface ElicitationChannel {
   requestElicitation(params: v2.CreateElicitationRequest, signal?: AbortSignal): Promise<v2.CreateElicitationResponse>;

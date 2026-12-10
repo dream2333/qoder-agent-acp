@@ -1,140 +1,68 @@
-# qoder-agent-acp
+# Qoder Agent ACP
 
-An unofficial [ACP](https://agentclientprotocol.com) v2 adapter that wraps the
-Qoder Agent SDK, so ACP clients (T3 Code, Zed, …) can drive Qoder with native
-subagent sessions, streaming, permissions, diffs, plans, session resume, and
-MCP-over-ACP.
+Run Qoder from an [Agent Client Protocol](https://agentclientprotocol.com/) client. This unofficial adapter connects the local Qoder CLI to ACP v2 over standard input and output. It supports streaming replies and reasoning, permissions and edit previews, session replay, and native subagent sessions.
 
-Not affiliated with or endorsed by Qoder or T3 Tools. Derived in design from
-the official `agentclientprotocol/claude-agent-acp` adapter.
+## Quick start
 
-## Requirements
-
-- Node.js 22.18+, 24.11+, or 26+
-- [Vite+](https://viteplus.dev/guide/) for the `vp` development commands
-- A signed-in local Qoder CLI (`qodercli login`). The adapter reuses the local
-  login state read-only (`qodercliAuth()`).
-
-## Build
+You need Node.js in one of the supported release lines (`^22.18.0`, `^24.11.0`, or `>=26.0.0`), an [installed Qoder CLI](https://docs.qoder.com/cli/installation), and a [signed-in Qoder account](https://docs.qoder.com/cli/authentication). Run `qoder` and use `/login` if the CLI prompts you to sign in.
 
 ```sh
-vp install --ignore-scripts   # skip the SDK's worker-runtime download
-vp run build                  # compile to dist/ with TypeScript 7
+git clone https://github.com/dream2333/qoder-agent-acp.git
+cd qoder-agent-acp
+npm ci --ignore-scripts
+npm run build
 ```
 
-`--ignore-scripts` is deliberate: the adapter launches the CLI installed on
-this machine (`QODERCLI_PATH`, `qodercli`/`qoder` on PATH, or the SDK's default
-resolution) through the process carrier, so no bundled worker runtime is needed.
+`--ignore-scripts` skips the Qoder SDK's bundled worker download. The adapter uses the locally installed Qoder CLI and reuses its login.
 
-## Run
+Configure your ACP v2 client to launch the **absolute path** to `bin/qoder-agent-acp` with no arguments. For clients that launch through Node.js, use `node` as the command and the absolute path to `dist/index.js` as its argument. The adapter speaks newline-delimited JSON-RPC on stdout and sends diagnostics to stderr.
+
+### T3 Code
+
+In **Settings → Providers → ACP Registry**, add a **Local command** and point it at the absolute path to `bin/claude-agent-acp`. This alias supports T3 Code builds that enable native subagent rendering based on the executable name. It launches the same Qoder adapter.
+
+### Configuration
+
+| Environment variable        | Effect                                                                                                                                          |
+| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `QODERCLI_PATH`             | Path to the Qoder CLI executable. The adapter otherwise checks `qodercli` and `qoder` on PATH before falling back to SDK discovery.             |
+| `QODER_ACP_PERMISSION_MODE` | Initial permission mode. Values are `default`, `acceptEdits`, `auto`, and `bypassPermissions`. The client can change the mode during a session. |
+| `QODER_ACP_DEBUG_LOG`       | Optional diagnostic log. The adapter creates files with mode `0600` and only appends to regular files with no group or other permissions.       |
+
+The model selector reflects the catalog reported by your local CLI. Reasoning effort is available when the selected model advertises effort levels. A listed model can still fail at request time because account entitlements and quota are enforced by Qoder. If a request returns HTTP 403, try a model that works in the local CLI with the same sign-in. The quota view reflects the pools the Qoder SDK exposes.
+
+## ACP support
+
+- Sessions can be resumed, listed, forked, renamed, and deleted. The adapter replays the transcript and subagent activity.
+- Tool updates include permission requests, edit diffs, shell progress, plan steps, and elicitation forms. Cancellation is available for a full turn and individual subagent launches.
+- Sessions support image prompts, additional workspace directories, and appending to the Qoder system prompt.
+- The adapter passes stdio and HTTP MCP servers to the SDK. For T3 Code, register its tools through the client's stdio bridge.
+- Account status, usage pools, and custom providers are backed by the corresponding Qoder SDK operations.
+
+The adapter targets ACP v2 clients. The SDK does not expose session archiving, audio prompts, client-side terminals, or cancellation of individual ordinary tool calls.
+
+## Development
 
 ```sh
-bin/claude-agent-acp           # ACP v2 over stdio
+npm run verify     # Vite+ formatting, lint, type checks, and Vitest
+npm run build      # Compile the adapter with TypeScript 7
+npm run check:cli  # Exercise both launchers over ACP stdio
 ```
 
-Environment:
-
-- `QODERCLI_PATH` — explicit CLI executable path.
-- `QODER_ACP_PERMISSION_MODE` — `default` | `acceptEdits` | `auto` |
-  `bypassPermissions` (initial permission mode; also switchable at runtime via
-  the `mode` config option).
-- `QODER_ACP_DEBUG_LOG` — optional path for a private debug log. New files use
-  mode `0600`. An existing file must be a regular file with no group or other
-  permissions.
-
-### Register in T3 Code
-
-Settings → Providers → ACP Registry → add a **Local command** with
-`commandPath` pointing at `bin/claude-agent-acp` (no args).
-
-> Note: current T3 nightlies only enable native subagent rendering for local
-> ACP commands whose executable basename is `claude-agent-acp` — hence the
-> shim name. This is a T3-side gate, not a protocol requirement; an upstream
-> issue to generalize it is planned.
-
-## Features
-
-- ACP v2 baseline: initialize / session new / prompt / cancel / close / update
-- Native subagent sessions (subagents RFD): announce-before-traffic, paired
-  launch/reply `session_message`, `requires_action`, background children,
-  per-child cancel via `Query.stopTask`; launch tool calls advertise
-  `capabilities.cancel` and serve `tool_call/cancel` while running
-- Streaming text/thinking with duplicate-safe consolidated-block merging
-- Image attachments (base64 payload or URL) forwarded to the CLI as image
-  content blocks; `additionalDirectories` session roots passed to the query
-- Model / permission-mode config options (`session/set_config_option`)
-- Permissions: allow-once / allow-always (persistent rules) / deny, command
-  subject for shell, computed diff previews for Edit/Write
-- Task tools / TodoWrite → `plan_update`
-- Session resume + load with full replay incl. subagent history, list, fork,
-  delete
-- Usage, generated titles, slash commands, compaction notices
-- `auth/status` (account identity via the live query or the shared daemon),
-  `auth/status_update` on expiry; terminal `auth/login` and the CLI-less
-  `auth/logout` answer with explicit errors
-- `quota/status` + `quota/status_update` mapped from the SDK usage info
-  (plan / add-on / org pools and per-session credits)
-- `providers/list|set|disable` mapped onto Qoder BYOK configs (custom
-  providers and per-model entries; disable drops the override)
-- `session/set_title`, `session/status`, `session/options`;
-  `additionalDirectories` reported back in `session/list`
-- `systemPrompt` in append mode (preset + append via the SDK)
-- Live shell output: CLI progress previews (`includeShellProgress`) mapped to
-  `tool_call_update` content replacements with execution/sequence ordering and
-  late-frame rejection; `plan_removed` when the plan clears
-- AskUserQuestion → ACP elicitation forms
-- MCP-over-ACP: the adapter advertises `stdio`/`http` MCP transports only.
-  T3 then serves its `t3-code` tools through its own stdio `acp-mcp-bridge`,
-  which the adapter passes straight to the Qoder SDK — no custom handshake
-  needed. (T3 nightlies implement the older stateful MCP-over-ACP draft while
-  npm SDK 2.13.2 speaks the newer stateless one; a connection-handshake
-  fallback for `acp`-type servers is kept in `src/mcp-bridge.ts` with shared
-  negotiation, retry, and `mcp/disconnect` on session close.) Qoder CLI
-  exposes bridged tools through its lazy MCP meta-tools (`mcp_list` /
-  `mcp_get` / `mcp_call`).
-- Terminal auth method advertising `qodercli login`; auth-expiry detection
-
-## Known limits
-
-- `session/archive` / `session/unarchive`: the Qoder SDK has no archive API.
-- `tool_call/cancel` for ordinary tools: the SDK has no per-tool cancel
-  primitive (only whole-turn interrupt and subagent `stopTask`); only
-  subagent launch calls advertise the cancel capability.
-- Audio prompt input and client-side terminals: the SDK runs its own tools
-  and accepts no audio blocks.
-
-## Checks and tests
+The offline checks run without Qoder credentials. After building, the optional live tests use your signed-in Qoder account, make model requests, and can consume credits. The two live smoke suites use temporary workspaces and approve requested tool calls once.
 
 ```sh
-vp run verify                 # run static checks and the Vitest suite
-vp check                      # formatting, syntax, lint, and TypeScript
-vp check --no-fmt --no-lint    # TypeScript only
-vp test                       # unit tests and scripted ACP scenarios
-vp run smoke                  # live subagent smoke against the real CLI
-node scripts/resume-check.mjs [sessionId]  # live replay of a persisted session
+npm run smoke       # Subagent events and routing
+npm run smoke:v2    # Session metadata, images, shell progress, and cancellation
+npm run smoke:resume -- <session-id> <original-workspace>
 ```
 
-TypeScript uses strict checking and treats indexed values as possibly absent.
-Oxlint rejects explicit `any` in TypeScript and unsafe use of `any` from external
-types in the adapter. The Vitest suite runs without Qoder credentials.
+| Path                                                       | Responsibility                                                   |
+| ---------------------------------------------------------- | ---------------------------------------------------------------- |
+| `src/index.ts`, `src/agent.ts`                             | ACP stdio connection, protocol routing, and session lifecycle    |
+| `src/session.ts`, `src/config-options.ts`, `src/replay.ts` | Qoder queries, prompt queue, session options, and history replay |
+| `src/sdk-to-acp.ts`, `src/stream.ts`, `src/subagents.ts`   | Streaming and tool events, including child session routing       |
+| `src/account.ts`, `src/mcp-bridge.ts`                      | Account operations and MCP integration                           |
+| `src/tests/`, `scripts/`                                   | Credential-free regression tests and manual ACP smoke scripts    |
 
-## Layout
-
-```
-src/index.ts        stdio entry, protocol router
-src/agent.ts        v2 app wiring, session registry, lifecycle handlers
-src/session.ts      one Qoder query per session, turn pump, prompt queue
-src/sdk-to-acp.ts   SDK message → ACP update mapping
-src/stream.ts       stream_event ledger (dedup vs consolidated frames)
-src/subagents.ts    child sessions: announce, route, states, finish
-src/permissions.ts  canUseTool → session/request_permission
-src/diff.ts         Edit/Write before/after + git patch
-src/plans.ts        Task*/TodoWrite → plan_update
-src/config-options.ts  model/mode selects
-src/replay.ts       transcript + subagent history replay
-src/reports.ts      usage/title/commands/compaction
-src/elicitation.ts  onElicitation → elicitation/create
-src/mcp-bridge.ts   ACP MCP servers → in-process SDK servers
-src/auth.ts         terminal auth method, auth-error detection
-src/tests/          harness + golden scenarios
-```
+Inspired by [Claude Agent ACP](https://github.com/agentclientprotocol/claude-agent-acp). This project is independent of Qoder and T3 Code.

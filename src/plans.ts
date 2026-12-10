@@ -1,5 +1,5 @@
 import type * as v2 from "@agentclientprotocol/sdk/experimental/v2/unstable";
-import type { Emitter } from "./utils.js";
+import type { Emitter } from "./emitter.js";
 
 export const PLAN_TOOLS = new Set(["TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet"]);
 

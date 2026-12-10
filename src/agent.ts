@@ -9,7 +9,8 @@ import { AnnouncedChildren, restrictedChild } from "./child-guard.js";
 import { SessionConfig } from "./config-options.js";
 import { replaySession } from "./replay.js";
 import { QoderSession } from "./session.js";
-import { log, type Emitter } from "./utils.js";
+import type { Emitter } from "./emitter.js";
+import { log } from "./log.js";
 
 export function qoderAgentApp(): v2.AgentApp {
   let agent!: QoderAgent;

@@ -2,16 +2,22 @@
   "name": "qoder-agent-acp",
   "version": "0.1.0",
   "private": true,
-  "description": "ACP adapter wrapping the Qoder Agent SDK, with native subagent sessions",
+  "description": "Unofficial ACP v2 adapter for the Qoder Agent SDK",
   "type": "module",
   "bin": {
-    "claude-agent-acp": "bin/claude-agent-acp"
+    "claude-agent-acp": "bin/claude-agent-acp",
+    "qoder-agent-acp": "bin/qoder-agent-acp"
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
-    "verify": "vp check --deny-warnings && vp test",
+    "verify": "npm run check && npm test",
     "start": "node dist/index.js",
-    "smoke": "node scripts/smoke-client.mjs"
+    "smoke": "node scripts/smoke-client.mjs",
+    "test": "vp test",
+    "check": "vp check --deny-warnings",
+    "check:cli": "node scripts/check-cli.mjs",
+    "smoke:v2": "node scripts/smoke-v2.mjs",
+    "smoke:resume": "node scripts/resume-check.mjs"
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "2.13.2",
@@ -32,5 +38,12 @@
   },
   "engines": {
     "node": "^22.18.0 || ^24.11.0 || >=26.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dream2333/qoder-agent-acp.git"
+  },
+  "bugs": {
+    "url": "https://github.com/dream2333/qoder-agent-acp/issues"
   }
 }

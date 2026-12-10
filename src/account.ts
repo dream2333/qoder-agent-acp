@@ -9,7 +9,7 @@ import {
   type UsageInfo,
   type UsageQuotaBucket,
 } from "@qoder-ai/qoder-agent-sdk";
-import { log } from "./utils.js";
+import { log } from "./log.js";
 
 /** The account-level query surface shared by Query and Daemon. */
 interface AccountQueryPlane {

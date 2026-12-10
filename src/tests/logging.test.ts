@@ -4,7 +4,7 @@ import { join } from "node:path";
 import * as v2 from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { qoderAgentApp } from "../agent.js";
-import { log } from "../utils.js";
+import { log } from "../log.js";
 
 let cwd: string;
 let file: string;

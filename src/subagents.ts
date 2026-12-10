@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type * as v2 from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import type { AnnouncedChildren } from "./child-guard.js";
-import { log, type Emitter } from "./utils.js";
+import type { Emitter } from "./emitter.js";
+import { log } from "./log.js";
 
 interface Child {
   sessionId: string;

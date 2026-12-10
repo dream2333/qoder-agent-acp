@@ -3,7 +3,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprot
 import { McpOverAcpCaller, type HasConnectionContext } from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import type * as v2 from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import type { McpServerConfig } from "@qoder-ai/qoder-agent-sdk";
-import { log } from "./utils.js";
+import { log } from "./log.js";
 
 export interface McpBridgeDeps {
   ctx: HasConnectionContext;

@@ -1,6 +1,6 @@
 import * as v2 from "@agentclientprotocol/sdk/experimental/v2";
 import { qoderAgentApp } from "./agent.js";
-import { log } from "./utils.js";
+import { log } from "./log.js";
 
 // stdout carries JSON-RPC only; everything else goes to stderr.
 console.log = (...args: unknown[]) => console.error(...args);

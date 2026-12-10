@@ -25,7 +25,8 @@ import { SessionReports } from "./reports.js";
 import { mapMessage } from "./sdk-to-acp.js";
 import { StreamLedger } from "./stream.js";
 import { Subagents } from "./subagents.js";
-import { log, type Emitter } from "./utils.js";
+import type { Emitter } from "./emitter.js";
+import { log } from "./log.js";
 
 function resolveCliPath(): string | undefined {
   if (process.env.QODERCLI_PATH) return process.env.QODERCLI_PATH;

@@ -3,7 +3,8 @@ import type { CanUseTool, PermissionResult, PermissionUpdate } from "@qoder-ai/q
 import { diffContent, editDiff } from "./diff.js";
 import type { Subagents } from "./subagents.js";
 import { toolKind, toolTitle } from "./sdk-to-acp.js";
-import { log, type Emitter } from "./utils.js";
+import type { Emitter } from "./emitter.js";
+import { log } from "./log.js";
 
 export function makeCanUseTool(deps: {
   rootSessionId: string;
