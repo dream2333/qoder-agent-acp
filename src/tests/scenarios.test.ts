@@ -1,0 +1,464 @@
+import { describe, expect, it, vi } from "vitest";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import * as os from "node:os";
+import * as v2 from "@agentclientprotocol/sdk/experimental/v2/unstable";
+import { modeCalls, modelCalls, msg, runScenario, transcript, type ScriptContext } from "./harness.js";
+
+vi.mock("@qoder-ai/qoder-agent-sdk", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@qoder-ai/qoder-agent-sdk")>();
+  const harness = await import("./harness.js");
+  return {
+    ...actual,
+    query: harness.mockedQuery,
+    getSessionInfo: harness.mockedGetSessionInfo,
+    getSessionMessages: harness.mockedGetSessionMessages,
+    listSubagents: harness.mockedListSubagents,
+    getSubagentMessages: harness.mockedGetSubagentMessages,
+  };
+});
+
+const snapshot = (name: string, output: string) =>
+  expect(output).toMatchFileSnapshot(`__snapshots__/${name}.jsonl`);
+
+describe("acp scenarios", () => {
+  it("text-and-thinking", async () => {
+    const output = await runScenario({
+      script: async (ctx) => {
+        ctx.emit(msg.thinking("a1", "considering"));
+        ctx.emit(msg.assistantText("a2", "hello world"));
+        ctx.emit(msg.result());
+      },
+    });
+    await snapshot("text-and-thinking", output);
+  });
+
+  it("tool-lifecycle", async () => {
+    const output = await runScenario({
+      script: async (ctx) => {
+        ctx.emit(msg.toolUse("a1", "call_read1", "Read", { file_path: "/tmp/x.txt" }));
+        ctx.emit(msg.toolResult("u1", "call_read1", "file contents"));
+        ctx.emit(msg.assistantText("a2", "done"));
+        ctx.emit(msg.result());
+      },
+    });
+    await snapshot("tool-lifecycle", output);
+  });
+
+  it("permission-allow", async () => {
+    const output = await runScenario({
+      permission: "allow-once",
+      script: async (ctx) => {
+        const decision = await ctx.canUseTool("Bash", { command: "ls" }, "call_bash1");
+        expect(decision).toMatchObject({ behavior: "allow" });
+        ctx.emit(msg.toolUse("a1", "call_bash1", "Bash", { command: "ls" }));
+        ctx.emit(msg.toolResult("u1", "call_bash1", "file1"));
+        ctx.emit(msg.result());
+      },
+    });
+    await snapshot("permission-allow", output);
+  });
+
+  it("permission-deny", async () => {
+    const output = await runScenario({
+      permission: "deny",
+      script: async (ctx) => {
+        const decision = await ctx.canUseTool("Bash", { command: "rm -rf /" }, "call_bash1");
+        expect(decision).toMatchObject({ behavior: "deny" });
+        ctx.emit(msg.toolUse("a1", "call_bash1", "Bash", { command: "rm -rf /" }));
+        ctx.emit(msg.toolResult("u1", "call_bash1", "denied", null, true));
+        ctx.emit(msg.result());
+      },
+    });
+    await snapshot("permission-deny", output);
+  });
+
+  it("cancel", async () => {
+    const output = await runScenario({
+      script: async (ctx) => {
+        ctx.emit(msg.assistantText("a1", "working"));
+        await ctx.interrupted;
+        ctx.emit(msg.result());
+      },
+      afterPrompt: async (ctx, sessionId) => {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        await ctx.notify(v2.methods.agent.session.cancel, { sessionId });
+      },
+    });
+    expect(output).toContain('"stopReason":"cancelled"');
+    await snapshot("cancel", output);
+  });
+
+  it("subagent-foreground", async () => {
+    const output = await runScenario({
+      script: async (ctx) => {
+        ctx.emit(msg.toolUse("a1", "call_agent1", "Agent", { description: "count files", prompt: "count them" }));
+        ctx.emit(msg.taskStarted("task1", "call_agent1", "count files", "count them"));
+        ctx.emit(msg.assistantText("c1", "child working", "call_agent1"));
+        ctx.emit(msg.toolUse("c2", "call_bash_child", "Bash", { command: "ls" }, "call_agent1"));
+        ctx.emit(msg.toolResult("c3", "call_bash_child", "5 files", "call_agent1"));
+        ctx.emit(msg.taskNotification("task1", "completed"));
+        ctx.emit(msg.toolResult("u1", "call_agent1", "5 files found"));
+        ctx.emit(msg.assistantText("a2", "report: 5 files"));
+        ctx.emit(msg.result());
+      },
+    });
+    expect(output).toContain('"sessionUpdate":"subagent_update"');
+    expect(output).toContain("call_agent1:reply");
+    await snapshot("subagent-foreground", output);
+  });
+
+  it("subagent-terminal-before-result", async () => {
+    const output = await runScenario({
+      script: async (ctx) => {
+        ctx.emit(msg.toolUse("a1", "call_agent1", "Agent", { description: "d", prompt: "p" }));
+        ctx.emit(msg.taskStarted("task1", "call_agent1", "d", "p"));
+        ctx.emit(msg.taskNotification("task1", "completed"));
+        // The reply must wait for the launch result even though the task ended.
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        ctx.emit(msg.toolResult("u1", "call_agent1", "the answer"));
+        ctx.emit(msg.result());
+      },
+    });
+    const lines = output.trim().split("\n").map((l) => JSON.parse(l));
+    const replyIndex = lines.findIndex((e) =>
+      JSON.stringify(e).includes("call_agent1:reply"),
+    );
+    const idleIndex = lines.findIndex(
+      (e) =>
+        e.params?.update?.sessionUpdate === "subagent_update" &&
+        e.params?.update?.state?.state === "idle",
+    );
+    expect(replyIndex).toBeGreaterThan(-1);
+    expect(idleIndex).toBeGreaterThan(replyIndex);
+    await snapshot("subagent-terminal-before-result", output);
+  });
+
+  it("prompt-queue", async () => {
+    const output = await runScenario({
+      turns: 2,
+      prompts: [{ text: "first" }, { text: "second" }],
+      script: async (ctx) => {
+        ctx.emit(msg.assistantText("a1", "answer one"));
+        ctx.emit(msg.result("r1"));
+        await ctx.promptReceived(2);
+        ctx.emit(msg.assistantText("a2", "answer two"));
+        ctx.emit(msg.result("r2"));
+      },
+    });
+    expect(output).toContain("answer two");
+    await snapshot("prompt-queue", output);
+  });
+
+  it("idempotency-key", async () => {
+    const output = await runScenario({
+      prompts: [{ text: "once", idempotencyKey: "key-1" }],
+      script: async (ctx) => {
+        ctx.emit(msg.assistantText("a1", "only once"));
+        ctx.emit(msg.result());
+      },
+      afterPrompt: async (ctx, sessionId) => {
+        const again = await ctx.request(v2.methods.agent.session.prompt, {
+          sessionId,
+          prompt: [{ type: "text", text: "once" }],
+          idempotencyKey: "key-1",
+        });
+        expect(again.messageId).toBeTruthy();
+      },
+    });
+    const userMessages = output.split("\n").filter((l) => l.includes('"sessionUpdate":"user_message"'));
+    expect(userMessages.length).toBe(1);
+    await snapshot("idempotency-key", output);
+  });
+
+  it("streaming-dedup", async () => {
+    const output = await runScenario({
+      script: async (ctx) => {
+        ctx.emit(msg.stream("s1", { type: "message_start", message: { id: "api-1" } }));
+        ctx.emit(msg.stream("s2", { type: "content_block_start", index: 0, content_block: { type: "thinking" } }));
+        ctx.emit(msg.stream("s3", { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "think" } }));
+        ctx.emit(msg.stream("s4", { type: "content_block_stop", index: 0 }));
+        ctx.emit(msg.thinking("a1", "think"));
+        ctx.emit(msg.stream("s5", { type: "content_block_start", index: 1, content_block: { type: "text" } }));
+        ctx.emit(msg.stream("s6", { type: "content_block_delta", index: 1, delta: { type: "text_delta", text: "hel" } }));
+        ctx.emit(msg.stream("s7", { type: "content_block_delta", index: 1, delta: { type: "text_delta", text: "lo" } }));
+        ctx.emit(msg.stream("s8", { type: "content_block_stop", index: 1 }));
+        ctx.emit(msg.assistantText("a2", "hello"));
+        ctx.emit(msg.stream("s9", { type: "message_stop" }));
+        ctx.emit(msg.result());
+      },
+    });
+    const lines = output.trim().split("\n").map((l) => JSON.parse(l));
+    const thoughts = lines.filter((e) => e.params?.update?.sessionUpdate === "agent_thought_chunk");
+    const texts = lines.filter((e) => e.params?.update?.sessionUpdate === "agent_message_chunk");
+    expect(thoughts.length).toBe(1);
+    expect(texts.map((e) => e.params.update.content.text)).toEqual(["hel", "lo"]);
+    expect(thoughts[0].params.update.messageId).toBe("api-1");
+    await snapshot("streaming-dedup", output);
+  });
+
+  it("streaming-consolidated-before-stop", async () => {
+    const output = await runScenario({
+      script: async (ctx) => {
+        ctx.emit(msg.stream("s1", { type: "message_start", message: { id: "api-1" } }));
+        ctx.emit(msg.stream("s2", { type: "content_block_start", index: 0, content_block: { type: "text" } }));
+        ctx.emit(msg.stream("s3", { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "hel" } }));
+        // Consolidated frame arrives before content_block_stop.
+        ctx.emit(msg.assistantText("a1", "hello"));
+        ctx.emit(msg.stream("s4", { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "lo" } }));
+        ctx.emit(msg.stream("s5", { type: "content_block_stop", index: 0 }));
+        ctx.emit(msg.result());
+      },
+    });
+    const lines = output.trim().split("\n").map((l) => JSON.parse(l));
+    const texts = lines
+      .filter((e) => e.params?.update?.sessionUpdate === "agent_message_chunk")
+      .map((e) => e.params.update.content.text);
+    expect(texts).toEqual(["hel", "lo"]);
+    await snapshot("streaming-consolidated-before-stop", output);
+  });
+
+  it("model-switch", async () => {
+    modelCalls.length = 0;
+    modeCalls.length = 0;
+    const output = await runScenario({
+      script: async (ctx) => {
+        ctx.emit(msg.assistantText("a1", "ok"));
+        ctx.emit(msg.result());
+      },
+      afterPrompt: async (ctx, sessionId) => {
+        const response = await ctx.request(v2.methods.agent.session.setConfigOption, {
+          sessionId,
+          configId: "model",
+          type: "id",
+          value: "model-b",
+        });
+        expect(response.configOptions.find((o: { configId: string }) => o.configId === "model")).toMatchObject({
+          currentValue: "model-b",
+        });
+        await ctx.request(v2.methods.agent.session.setConfigOption, {
+          sessionId,
+          configId: "mode",
+          type: "id",
+          value: "acceptEdits",
+        });
+      },
+    });
+    expect(modelCalls).toContain("model-b");
+    expect(modeCalls).toContain("acceptEdits");
+    expect(output).toContain('"sessionUpdate":"config_option_update"');
+    await snapshot("model-switch", output);
+  });
+
+  it("permission-always", async () => {
+    const output = await runScenario({
+      permission: "allow-always",
+      script: async (ctx) => {
+        const decision = (await ctx.canUseTool("Bash", { command: "ls" }, "call_bash1", {
+          suggestions: [
+            { type: "addRules", behavior: "allow", destination: "session", rules: [{ toolName: "Bash", ruleContent: "ls" }] },
+          ],
+        })) as { behavior: string; updatedPermissions?: unknown[] };
+        expect(decision.behavior).toBe("allow");
+        expect(decision.updatedPermissions).toHaveLength(1);
+        ctx.emit(msg.toolUse("a1", "call_bash1", "Bash", { command: "ls" }));
+        ctx.emit(msg.toolResult("u1", "call_bash1", "ok"));
+        ctx.emit(msg.result());
+      },
+    });
+    expect(output).toContain('"kind":"allow_always"');
+    expect(output).toContain('"type":"command"');
+    await snapshot("permission-always", output);
+  });
+
+  it("edit-diff-preview", async () => {
+    const output = await runScenario({
+      script: async (ctx) => {
+        ctx.emit(msg.toolUse("a1", "call_write1", "Write", { file_path: "/tmp/harness/new-file.txt", content: "hello" }));
+        ctx.emit(msg.toolResult("u1", "call_write1", "written"));
+        ctx.emit(msg.result());
+      },
+    });
+    const lines = output.trim().split("\n").map((l) => JSON.parse(l));
+    const call = lines.find(
+      (e) => e.params?.update?.sessionUpdate === "tool_call_update" && e.params?.update?.toolCallId === "call_write1",
+    );
+    const content = call.params.update.content;
+    expect(content).toHaveLength(1);
+    expect(content[0].type).toBe("diff");
+    expect(content[0].changes).toEqual([{ operation: "add", path: "/tmp/harness/new-file.txt" }]);
+    expect(content[0].patch.format).toBe("git_patch");
+    expect(content[0].patch.text).toContain("+hello");
+    await snapshot("edit-diff-preview", output);
+  });
+
+  it("plan-tasks", async () => {
+    const output = await runScenario({
+      script: async (ctx) => {
+        ctx.emit(msg.toolUse("a1", "call_tc1", "TaskCreate", { subject: "step one", description: "d" }));
+        ctx.emit(msg.toolResult("u1", "call_tc1", JSON.stringify({ task: { id: "1", subject: "step one" } })));
+        ctx.emit(msg.toolUse("a2", "call_tu1", "TaskUpdate", { taskId: "1", status: "in_progress" }));
+        ctx.emit(msg.toolResult("u2", "call_tu1", JSON.stringify({ ok: true })));
+        ctx.emit(msg.result());
+      },
+    });
+    const lines = output.trim().split("\n").map((l) => JSON.parse(l));
+    const plans = lines.filter((e) => e.params?.update?.sessionUpdate === "plan_update");
+    expect(plans.length).toBe(2);
+    expect(plans[1].params.update.plan.entries).toEqual([
+      { content: "step one", priority: "medium", status: "in_progress" },
+    ]);
+    const toolCalls = lines.filter(
+      (e) => e.params?.update?.sessionUpdate === "tool_call_update" && e.params?.update?.name === "TaskCreate",
+    );
+    expect(toolCalls.length).toBe(0);
+    await snapshot("plan-tasks", output);
+  });
+
+  it("resume-replay", async () => {
+    const sessionId = "11111111-2222-3333-4444-555555555555";
+    transcript.info = { sessionId, cwd: "/tmp/harness" };
+    transcript.messages = [
+      { type: "user", uuid: "up1", session_id: sessionId, parent_tool_use_id: null, message: { role: "user", content: [{ type: "text", text: "count files" }] } },
+      msg.toolUse("a1", "call_agent1", "Agent", { description: "count", prompt: "count them" }),
+      msg.toolResult("u1", "call_agent1", "5 files"),
+      msg.assistantText("a2", "there are 5 files"),
+    ];
+    transcript.subagents = [
+      {
+        agentId: "agent-x",
+        messages: [
+          msg.assistantText("c1", "counting", null),
+          msg.toolUse("c2", "call_bash_child", "Bash", { command: "ls" }),
+          msg.toolResult("c3", "call_bash_child", "5"),
+          msg.assistantText("c4", "5 files found"),
+        ],
+      },
+    ];
+    const metaDir = path.join(os.homedir(), ".qoder", "projects", "-tmp-harness", sessionId, "subagents");
+    fs.mkdirSync(metaDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(metaDir, "agent-agent-x.meta.json"),
+      JSON.stringify({ agentType: "Explore", toolUseId: "call_agent1", description: "count" }),
+    );
+    try {
+      const output = await runScenario({ script: async () => {}, resume: { sessionId } });
+      const lines = output.trim().split("\n").map((l) => JSON.parse(l));
+      const updates = lines.map((e) => e.params?.update).filter(Boolean);
+      expect(updates.some((u) => u.sessionUpdate === "user_message_chunk")).toBe(true);
+      const announce = updates.find((u) => u.sessionUpdate === "subagent_update" && u.state?.state === "running");
+      expect(announce).toBeTruthy();
+      expect(announce.title).toBe("count");
+      const childTexts = lines.filter((e) => e.params.sessionId === announce.sessionId && e.params.update.sessionUpdate === "agent_message_chunk");
+      expect(childTexts.length).toBe(2);
+      expect(updates.some((u) => u.sessionUpdate === "session_message" && u.messageId === "call_agent1:reply")).toBe(true);
+      expect(updates.some((u) => u.sessionUpdate === "subagent_update" && u.state?.state === "idle")).toBe(true);
+      await snapshot("resume-replay", output);
+    } finally {
+      fs.rmSync(path.join(os.homedir(), ".qoder", "projects", "-tmp-harness", sessionId), { recursive: true, force: true });
+      transcript.info = undefined;
+      transcript.messages = [];
+      transcript.subagents = [];
+    }
+  });
+
+  it("elicitation-form", async () => {
+    const output = await runScenario({
+      script: async (ctx) => {
+        const result = (await ctx.elicit({
+          serverName: "qoder",
+          message: "Proceed?",
+          mode: "form",
+          requestedSchema: { type: "object", properties: { q0: { type: "string", enum: ["yes", "no"] } } },
+        })) as { action: string; content?: Record<string, unknown> };
+        expect(result.action).toBe("accept");
+        expect(result.content).toEqual({ q0: "yes" });
+        ctx.emit(msg.assistantText("a1", "proceeding"));
+        ctx.emit(msg.result());
+      },
+    });
+    expect(output).toContain('"method":"elicitation/create"');
+    await snapshot("elicitation-form", output);
+  });
+
+  it("subagent-background", async () => {
+    const output = await runScenario({
+      script: async (ctx) => {
+        ctx.emit(msg.toolUse("a1", "call_agent1", "Agent", { description: "bg task", prompt: "p", run_in_background: true }));
+        ctx.emit(msg.taskStarted("task1", "call_agent1", "bg task", "p"));
+        ctx.emit(msg.toolResult("u1", "call_agent1", "started in background"));
+        ctx.emit(msg.result());
+        ctx.emit(msg.taskNotification("task1", "completed"));
+      },
+    });
+    const lines = output.trim().split("\n").map((l) => JSON.parse(l));
+    const updates = lines.map((e) => e.params?.update).filter(Boolean);
+    const asyncCall = updates.find(
+      (u) => u.sessionUpdate === "tool_call_update" && u.toolCallId === "call_agent1" && u.status === "completed",
+    );
+    expect(asyncCall._meta?.claudeCode?.toolResponse?.isAsync).toBe(true);
+    const rootIdleIdx = updates.findIndex((u) => u.sessionUpdate === "state_update" && u.state === "idle");
+    const childIdleIdx = updates.findIndex((u) => u.sessionUpdate === "subagent_update" && u.state?.state === "idle");
+    expect(childIdleIdx).toBeGreaterThan(rootIdleIdx);
+    expect(updates.some((u) => u.sessionUpdate === "session_message" && u.messageId === "call_agent1:reply")).toBe(true);
+    await snapshot("subagent-background", output);
+  });
+
+  it("subagent-requires-action", async () => {
+    const output = await runScenario({
+      script: async (ctx) => {
+        ctx.emit(msg.toolUse("a1", "call_agent1", "Agent", { description: "d", prompt: "p" }));
+        ctx.emit(msg.taskStarted("task1", "call_agent1", "d", "p"));
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        await ctx.canUseTool("Bash", { command: "ls" }, "call_bash_child", { agentID: "task1" });
+        ctx.emit(msg.toolUse("c1", "call_bash_child", "Bash", { command: "ls" }, "call_agent1"));
+        ctx.emit(msg.toolResult("c2", "call_bash_child", "ok", "call_agent1"));
+        ctx.emit(msg.taskNotification("task1", "completed"));
+        ctx.emit(msg.toolResult("u1", "call_agent1", "done"));
+        ctx.emit(msg.result());
+      },
+    });
+    const lines = output.trim().split("\n").map((l) => JSON.parse(l));
+    const updates = lines.map((e) => e.params?.update).filter(Boolean);
+    const reqIdx = updates.findIndex((u) => u.sessionUpdate === "subagent_update" && u.state?.state === "requires_action");
+    const runIdx = updates.findIndex(
+      (u, i) => i > reqIdx && u.sessionUpdate === "subagent_update" && u.state?.state === "running",
+    );
+    expect(reqIdx).toBeGreaterThan(-1);
+    expect(runIdx).toBeGreaterThan(reqIdx);
+    const permSession = lines.find((e) => e.method === "session/request_permission");
+    expect(permSession.params.sessionId).not.toBe("$ROOT");
+    await snapshot("subagent-requires-action", output);
+  });
+
+  it("subagent-cancel", async () => {
+    let childSessionId = "";
+    let cancelSent: (() => void) | undefined;
+    const cancelled = new Promise<void>((resolve) => (cancelSent = resolve));
+    const output = await runScenario({
+      onUpdate: (params) => {
+        const update = params.update as { sessionUpdate?: string; sessionId?: string };
+        if (update.sessionUpdate === "subagent_update" && update.sessionId) {
+          childSessionId = update.sessionId;
+        }
+      },
+      script: async (ctx) => {
+        ctx.emit(msg.toolUse("a1", "call_agent1", "Agent", { description: "d", prompt: "p" }));
+        ctx.emit(msg.taskStarted("task1", "call_agent1", "d", "p"));
+        const taskId = await ctx.stopped;
+        expect(taskId).toBe("task1");
+        ctx.emit(msg.taskNotification("task1", "stopped"));
+        ctx.emit(msg.toolResult("u1", "call_agent1", "stopped work", null, true));
+        ctx.emit(msg.result());
+        cancelSent?.();
+      },
+      afterPrompt: async (ctx) => {
+        while (!childSessionId) await new Promise((resolve) => setTimeout(resolve, 5));
+        await ctx.notify(v2.methods.agent.session.cancel, { sessionId: childSessionId });
+      },
+    });
+    await cancelled;
+    expect(output).toContain('"stopReason":"cancelled"');
+    await snapshot("subagent-cancel", output);
+  });
+});

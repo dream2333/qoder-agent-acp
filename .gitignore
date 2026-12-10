@@ -1,0 +1,4 @@
+node_modules/
+dist/
+capture.err
+*.tgz

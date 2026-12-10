@@ -1,0 +1,97 @@
+# qoder-agent-acp
+
+An unofficial [ACP](https://agentclientprotocol.com) v2 adapter that wraps the
+Qoder Agent SDK, so ACP clients (T3 Code, Zed, …) can drive Qoder with native
+subagent sessions, streaming, permissions, diffs, plans, session resume, and
+MCP-over-ACP.
+
+Not affiliated with or endorsed by Qoder or T3 Tools. Derived in design from
+the official `agentclientprotocol/claude-agent-acp` adapter.
+
+## Requirements
+
+- Node.js >= 22
+- A signed-in local Qoder CLI (`qodercli login`). The adapter reuses the local
+  login state read-only (`qodercliAuth()`).
+
+## Build
+
+```sh
+npm install --ignore-scripts   # skip the SDK's worker-runtime download
+npm run build
+```
+
+`--ignore-scripts` is deliberate: the adapter launches the CLI installed on
+this machine (`QODERCLI_PATH`, `qodercli`/`qoder` on PATH, or the SDK's default
+resolution) through the process carrier, so no bundled worker runtime is needed.
+
+## Run
+
+```sh
+bin/claude-agent-acp           # ACP v2 over stdio
+```
+
+Environment:
+
+- `QODERCLI_PATH` — explicit CLI executable path.
+- `QODER_ACP_PERMISSION_MODE` — `default` | `acceptEdits` | `auto` |
+  `bypassPermissions` (initial permission mode; also switchable at runtime via
+  the `mode` config option).
+
+### Register in T3 Code
+
+Settings → Providers → ACP Registry → add a **Local command** with
+`commandPath` pointing at `bin/claude-agent-acp` (no args).
+
+> Note: current T3 nightlies only enable native subagent rendering for local
+> ACP commands whose executable basename is `claude-agent-acp` — hence the
+> shim name. This is a T3-side gate, not a protocol requirement; an upstream
+> issue to generalize it is planned.
+
+## Features
+
+- ACP v2 baseline: initialize / session new / prompt / cancel / close / update
+- Native subagent sessions (subagents RFD): announce-before-traffic, paired
+  launch/reply `session_message`, `requires_action`, background children,
+  per-child cancel via `Query.stopTask`
+- Streaming text/thinking with duplicate-safe consolidated-block merging
+- Model / permission-mode config options (`session/set_config_option`)
+- Permissions: allow-once / allow-always (persistent rules) / deny, command
+  subject for shell, computed diff previews for Edit/Write
+- Task tools / TodoWrite → `plan_update`
+- Session resume + load with full replay incl. subagent history, list, fork,
+  delete
+- Usage, generated titles, slash commands, compaction notices
+- AskUserQuestion → ACP elicitation forms
+- MCP-over-ACP: the client's `acp` servers bridge in-process; stdio/http
+  passthrough
+- Terminal auth method advertising `qodercli login`; auth-expiry detection
+
+## Test
+
+```sh
+npx vitest run                 # scripted-query golden scenarios
+node scripts/smoke-client.mjs  # live subagent smoke against the real CLI
+node scripts/resume-check.mjs [sessionId]  # live replay of a persisted session
+```
+
+## Layout
+
+```
+src/index.ts        stdio entry, protocol router
+src/agent.ts        v2 app wiring, session registry, lifecycle handlers
+src/session.ts      one Qoder query per session, turn pump, prompt queue
+src/sdk-to-acp.ts   SDK message → ACP update mapping
+src/stream.ts       stream_event ledger (dedup vs consolidated frames)
+src/subagents.ts    child sessions: announce, route, states, finish
+src/permissions.ts  canUseTool → session/request_permission
+src/diff.ts         Edit/Write before/after + git patch
+src/plans.ts        Task*/TodoWrite → plan_update
+src/config-options.ts  model/mode selects
+src/replay.ts       transcript + subagent history replay
+src/reports.ts      usage/title/commands/compaction
+src/elicitation.ts  onElicitation → elicitation/create
+src/mcp-bridge.ts   ACP MCP servers → in-process SDK servers
+src/auth.ts         terminal auth method, auth-error detection
+src/tests/          harness + golden scenarios
+```

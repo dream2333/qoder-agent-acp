@@ -1,0 +1,29 @@
+{
+  "name": "qoder-agent-acp",
+  "version": "0.1.0",
+  "private": true,
+  "description": "ACP adapter wrapping the Qoder Agent SDK, with native subagent sessions",
+  "type": "module",
+  "bin": {
+    "claude-agent-acp": "bin/claude-agent-acp"
+  },
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "smoke": "node --experimental-strip-types scripts/smoke-client.ts"
+  },
+  "dependencies": {
+    "@agentclientprotocol/sdk": "2.13.2",
+    "@qoder-ai/qoder-agent-sdk": "1.0.61",
+    "diff": "^9.0.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0",
+    "vitest": "^5.1.2"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
