@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import {
@@ -14,6 +13,8 @@ export interface McpBridgeDeps {
   caller: McpOverAcpCaller;
   sessionId: string;
   currentToolUseId: () => string | undefined;
+  /** Cleanup hooks run when the session closes (e.g. mcp/disconnect). */
+  disposers: Array<() => Promise<void>>;
 }
 
 /** The client's ACP-served MCP server as an in-process Qoder SDK server. */
@@ -35,37 +36,35 @@ function acpBridge(server: v2.McpServerAcp, deps: McpBridgeDeps): McpServerConfi
     sendNotification: (method: string, params: unknown) => Promise<void>;
   }>)[contextSymbol]();
   let connectionId: string | undefined;
-  let connectTried = false;
-  let negotiated = false;
   let negotiatedVersion = "2026-07-28";
+  // One shared handshake promise: concurrent callers wait on the same
+  // connect/initialize, and a failed attempt resets so the next call retries.
+  let handshake: Promise<void> | undefined;
 
-  // T3 nightlies may require the connection-based MCP-over-ACP handshake
-  // (mcp/connect -> connectionId -> mcp/message) instead of the SDK caller's
-  // serverId envelope. Probe once, then use whichever works.
-  async function sendMcp(method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
-    if (!connectTried) {
-      connectTried = true;
-      try {
+  function ensureHandshake(): Promise<void> {
+    if (!handshake) {
+      handshake = (async () => {
         const res = await raw.request("mcp/connect", { serverId: server.serverId });
         log("mcp connect response", server.name, JSON.stringify(res));
-        if (typeof res.connectionId === "string") connectionId = res.connectionId;
-      } catch (error) {
-        log("mcp connect failed", server.name, error instanceof Error ? { ...error, message: error.message } : error);
-      }
-    }
-    if (connectionId) {
-      if (!negotiated) {
-        negotiated = true;
+        if (typeof res.connectionId !== "string") {
+          throw new Error("mcp/connect returned no connectionId");
+        }
+        connectionId = res.connectionId;
+        deps.disposers.push(async () => {
+          try {
+            await raw.request("mcp/disconnect", { connectionId });
+          } catch (error) {
+            log("mcp disconnect failed", server.name, error instanceof Error ? error.message : error);
+          }
+        });
         const init = await connection.sendRequest("mcp/message", {
           connectionId,
-          requestId: randomUUID(),
           method: "initialize",
           params: {
             protocolVersion: "2026-07-28",
             capabilities: {},
             clientInfo: { name: "qoder-agent-acp", version: "0.1.0" },
           },
-          sessionId: deps.sessionId,
         });
         log("mcp negotiated", server.name, JSON.stringify(init).slice(0, 200));
         negotiatedVersion = typeof init.protocolVersion === "string" ? init.protocolVersion : "2025-06-18";
@@ -74,38 +73,49 @@ function acpBridge(server: v2.McpServerAcp, deps: McpBridgeDeps): McpServerConfi
           method: "notifications/initialized",
           params: {},
         });
-      }
-      const requestId = randomUUID();
-      const useMeta = negotiatedVersion === "2026-07-28";
-      const requestParams = useMeta
-        ? {
-            ...params,
-            _meta: {
-              ...(params._meta as Record<string, unknown> | undefined),
-              "io.modelcontextprotocol/protocolVersion": negotiatedVersion,
-              "io.modelcontextprotocol/clientCapabilities": {},
-              "io.modelcontextprotocol/clientInfo": { name: "qoder-agent-acp", version: "0.1.0" },
-            },
-          }
-        : params;
-      const toolCallId = deps.currentToolUseId();
-      const res = await connection.sendRequest("mcp/message", {
-        connectionId,
-        requestId,
-        method,
-        params: requestParams,
-        sessionId: deps.sessionId,
-        ...(method === "tools/call" && toolCallId ? { toolCallId } : {}),
+      })().catch((error) => {
+        handshake = undefined;
+        connectionId = undefined;
+        throw error;
       });
-      log("mcp message response", method, JSON.stringify(res).slice(0, 300));
-      if (res.error) throw new Error(JSON.stringify(res.error));
-      return (res.result ?? res) as Record<string, unknown>;
     }
-    const outcome = await deps.caller.request(deps.ctx, server.serverId, method, params, {
-      sessionId: deps.sessionId,
+    return handshake;
+  }
+
+  // T3 nightlies implement the older stateful MCP-over-ACP draft
+  // (connect/connectionId) while the npm SDK caller speaks the newer stateless
+  // one. Try the connection handshake first; fall back to the SDK caller.
+  async function sendMcp(method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
+    try {
+      await ensureHandshake();
+    } catch (error) {
+      log("mcp handshake failed, falling back to SDK caller", server.name, error instanceof Error ? error.message : error);
+      const outcome = await deps.caller.request(deps.ctx, server.serverId, method, params, {
+        sessionId: deps.sessionId,
+      });
+      if ("error" in outcome) throw new Error(outcome.error.message ?? "MCP request failed");
+      return outcome.result as Record<string, unknown>;
+    }
+    const useMeta = negotiatedVersion === "2026-07-28";
+    const requestParams = useMeta
+      ? {
+          ...params,
+          _meta: {
+            ...(params._meta as Record<string, unknown> | undefined),
+            "io.modelcontextprotocol/protocolVersion": negotiatedVersion,
+            "io.modelcontextprotocol/clientCapabilities": {},
+            "io.modelcontextprotocol/clientInfo": { name: "qoder-agent-acp", version: "0.1.0" },
+          },
+        }
+      : params;
+    const res = await connection.sendRequest("mcp/message", {
+      connectionId,
+      method,
+      params: requestParams,
     });
-    if ("error" in outcome) throw new Error(outcome.error.message ?? "MCP request failed");
-    return outcome.result as Record<string, unknown>;
+    log("mcp message response", method, JSON.stringify(res).slice(0, 300));
+    if (res.error) throw new Error(JSON.stringify(res.error));
+    return (res.result ?? res) as Record<string, unknown>;
   }
 
   mcp.server.setRequestHandler(ListToolsRequestSchema, async () => {

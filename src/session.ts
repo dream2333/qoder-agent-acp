@@ -75,6 +75,7 @@ export class QoderSession {
   private cancelled = false;
   private authExpired = false;
   private mcpToolUseId: string | undefined;
+  private readonly mcpDisposers: Array<() => Promise<void>> = [];
 
   constructor(
     readonly sessionId: string,
@@ -152,6 +153,9 @@ export class QoderSession {
 
   async dispose(): Promise<void> {
     this.input.end();
+    for (const disposer of this.mcpDisposers.splice(0)) {
+      await disposer().catch(() => {});
+    }
     try {
       await this.query?.close();
     } catch (error) {
@@ -188,6 +192,7 @@ export class QoderSession {
         caller: this.bridge.caller,
         sessionId: this.sessionId,
         currentToolUseId: () => this.mcpToolUseId,
+        disposers: this.mcpDisposers,
       };
       options.mcpServers = convertMcpServers(this.bridge.mcpServers, deps);
       options.hooks = {

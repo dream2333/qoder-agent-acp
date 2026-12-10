@@ -90,7 +90,7 @@ class QoderAgent implements Emitter {
       capabilities: {
         session: {
           prompt: { image: {}, embeddedContext: {} },
-          mcp: { stdio: {}, http: {}, acp: {} },
+          mcp: { stdio: {}, http: {} },
           delete: {},
           fork: {},
           options: {},
