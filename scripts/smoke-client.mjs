@@ -13,6 +13,7 @@ await withWorkspace(async (cwd) => {
   const idle = Promise.withResolvers();
   await runClient(
     {
+      launcher: "qoder-agent-acp",
       cwd,
       allowTools: true,
       timeoutMs: 300_000,
@@ -41,39 +42,68 @@ await withWorkspace(async (cwd) => {
     },
   );
 
+  const announcedAt = events.findIndex(
+    ({ sid, update }) =>
+      sid === sessionId && update.sessionUpdate === "subagent_update" && update.state?.state === "running",
+  );
+  const childId = events[announcedAt]?.update.sessionId;
+  const delegationAt = events.findIndex(
+    ({ sid, update }, index) =>
+      childId &&
+      index > announcedAt &&
+      sid === childId &&
+      update.sessionUpdate === "session_message" &&
+      update.senderSessionId === sessionId &&
+      update.recipientSessionId === childId &&
+      update.senderMessageId === update.messageId &&
+      update.content?.some((block) => block.type === "text" && block.text.trim()),
+  );
+  const delegation = events[delegationAt]?.update;
+  const agentCall = events.find(
+    ({ sid, update }) =>
+      sid === sessionId &&
+      update.sessionUpdate === "tool_call_update" &&
+      ["Agent", "Task"].includes(update.name) &&
+      update.toolCallId === delegation?.messageId,
+  );
   const checks = {
-    "subagent_update announce (running)": events.some(
-      (e) => e.sid === sessionId && e.update.sessionUpdate === "subagent_update" && e.update.state?.state === "running",
+    "subagent_update announce (running)": Boolean(childId),
+    "delegation received by announced child": Boolean(delegation),
+    "launch session_message pair": Boolean(
+      delegation &&
+      events.some(
+        ({ sid, update }) =>
+          sid === sessionId &&
+          update.sessionUpdate === "session_message" &&
+          update.messageId === delegation.messageId &&
+          update.senderSessionId === sessionId &&
+          update.recipientSessionId === childId &&
+          update.recipientMessageId === delegation.messageId,
+      ),
     ),
-    "launch session_message pair":
-      events.filter(
-        (e) =>
-          e.update.sessionUpdate === "session_message" && e.update.messageId && !e.update.messageId.endsWith(":reply"),
-      ).length >= 2,
     "child traffic on child session": events.some(
-      (e) => e.sid !== sessionId && ["agent_message_chunk", "tool_call_update"].includes(e.update.sessionUpdate),
+      (e) => e.sid === childId && ["agent_message_chunk", "tool_call_update"].includes(e.update.sessionUpdate),
     ),
     "reply session_message": events.some(
-      (e) => e.update.sessionUpdate === "session_message" && e.update.messageId?.endsWith(":reply"),
+      ({ sid, update }) =>
+        delegation &&
+        sid === sessionId &&
+        update.sessionUpdate === "session_message" &&
+        update.senderSessionId === childId &&
+        update.recipientSessionId === sessionId &&
+        update.messageId === `${delegation.messageId}:reply`,
     ),
     "subagent_update idle": events.some(
-      (e) => e.sid === sessionId && e.update.sessionUpdate === "subagent_update" && e.update.state?.state === "idle",
+      (e) =>
+        e.sid === sessionId &&
+        e.update.sessionId === childId &&
+        e.update.sessionUpdate === "subagent_update" &&
+        e.update.state?.state === "idle",
     ),
     "child state_update idle": events.some(
-      (e) => e.sid !== sessionId && e.update.sessionUpdate === "state_update" && e.update.state === "idle",
+      (e) => e.sid === childId && e.update.sessionUpdate === "state_update" && e.update.state === "idle",
     ),
-    "delegation messageId == Agent toolCallId": (() => {
-      const agentCall = events.find(
-        (e) =>
-          e.sid === sessionId &&
-          e.update.sessionUpdate === "tool_call_update" &&
-          ["Agent", "Task"].includes(e.update.name),
-      );
-      const launchMsg = events.find(
-        (e) => e.update.sessionUpdate === "session_message" && !e.update.messageId?.endsWith(":reply"),
-      );
-      return agentCall && launchMsg && agentCall.update.toolCallId === launchMsg.update.messageId;
-    })(),
+    "delegation messageId == Agent toolCallId": Boolean(agentCall),
   };
   for (const [name, ok] of Object.entries(checks)) {
     console.log(ok ? "PASS" : "FAIL", "-", name);

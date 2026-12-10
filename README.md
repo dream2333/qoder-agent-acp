@@ -19,7 +19,9 @@ Configure your ACP v2 client to launch the **absolute path** to `bin/qoder-agent
 
 ### T3 Code
 
-In **Settings → Providers → ACP Registry**, add a **Local command** and point it at the absolute path to `bin/claude-agent-acp`. This alias supports T3 Code builds that enable native subagent rendering based on the executable name. It launches the same Qoder adapter.
+In **Settings → Providers → ACP Registry**, add a **Local command** with no arguments and set it to the absolute path to `bin/qoder-agent-acp`. T3 Code builds that include [#52428](https://github.com/pingdotgg/t3code/pull/52428) render native subagent cards for this command.
+
+If an existing registration points to `bin/claude-agent-acp`, you can switch its command to `bin/qoder-agent-acp` after upgrading T3 Code. The old path remains available for existing registrations.
 
 ### Configuration
 

@@ -485,7 +485,7 @@ describe("acp scenarios", () => {
     await snapshot("elicitation-form", output);
   });
 
-  it.each([false, true])("pairs the subagent launch once when task_started arrives first: %s", async (taskFirst) => {
+  it.each([false, true])("sends one delegation pair (task_started first: %s)", async (taskFirst) => {
     const events: Array<{ sessionId: string; update: Record<string, unknown> }> = [];
     await runScenario({
       onUpdate: (event) => events.push(event),
@@ -504,10 +504,25 @@ describe("acp scenarios", () => {
       ({ update }) => update.sessionUpdate === "session_message" && update.messageId === "call_agent1",
     );
     expect(announcement).toBeDefined();
+    const parentId = announcement?.sessionId;
+    const childId = announcement?.update.sessionId;
     expect(pair).toMatchObject([
-      { sessionId: announcement?.sessionId, update: { recipientMessageId: "call_agent1" } },
-      { sessionId: announcement?.update.sessionId, update: { senderMessageId: "call_agent1" } },
+      {
+        sessionId: parentId,
+        update: { senderSessionId: parentId, recipientSessionId: childId, recipientMessageId: "call_agent1" },
+      },
+      {
+        sessionId: childId,
+        update: { senderSessionId: parentId, recipientSessionId: childId, senderMessageId: "call_agent1" },
+      },
     ]);
+    const childReply = events.find(
+      ({ sessionId, update }) =>
+        sessionId === parentId &&
+        update.sessionUpdate === "session_message" &&
+        update.messageId === "call_agent1:reply",
+    );
+    expect(childReply?.update).toMatchObject({ senderSessionId: childId, recipientSessionId: parentId });
     for (const event of pair) {
       expect(event.update.content).toEqual([{ type: "text", text: "Inspect the project" }]);
       expect(events.indexOf(event)).toBeGreaterThan(announcement ? events.indexOf(announcement) : -1);
