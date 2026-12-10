@@ -1,0 +1,423 @@
+{
+  "pullRequest": 52678,
+  "issue": 52621,
+  "qoderCli": "1.1.109 (signed-in local CLI)",
+  "qoderAgentAcpCommit": "e4d6e1b774a869b6d60de4e3be8cb73bf6d2ed4c",
+  "terminalFirstWrapperCommit": "b0c72a0cf5a5c8caaf38b6b7d07be0d5fdbbe68b",
+  "client": "T3 Code web app in Chromium, using the same unchanged web bundle for both revisions",
+  "modes": {
+    "terminal-first": "Published wrapper; live Qoder executed one Bash call. The wrapper reordered the first terminal update ahead of the original tool reference.",
+    "empty-first": "Controlled variant of the published wrapper. The first empty-output update was emitted without its command, and the original update including the command was forwarded immediately after the first reference. Qoder output was preserved.",
+    "reference-first": "Live Qoder with no reordering or normalization."
+  },
+  "captures": [
+    {
+      "revision": "before",
+      "t3Commit": "755a820b2fa1e832571ede15cb45629402ed2606",
+      "mode": "terminal-first",
+      "terminalUpdateBeforeReference": true,
+      "firstTerminalUpdateHasCommand": true,
+      "persistedProviderCommandRowCount": 2,
+      "providerCommandRows": [
+        {
+          "nativeId": "call-1",
+          "title": "Ran command",
+          "status": "completed",
+          "output": "QODER-ACP-1\nQODER-ACP-2"
+        },
+        {
+          "nativeId": "acp-agent-terminal:call-1",
+          "title": "printf 'QODER-ACP-1\\n'; sleep 8; printf 'QODER-ACP-2\\n'",
+          "status": "completed",
+          "output": null
+        }
+      ],
+      "events": [
+        {
+          "type": "tool_call_update",
+          "msSinceFirstEvent": 0,
+          "toolCallId": "call-1",
+          "status": "in_progress"
+        },
+        {
+          "type": "terminal_update",
+          "msSinceFirstEvent": 53,
+          "terminalId": "call-1",
+          "command": "printf 'QODER-ACP-1\\n'; sleep 8; printf 'QODER-ACP-2\\n'",
+          "outputText": ""
+        },
+        {
+          "type": "tool_call_update",
+          "msSinceFirstEvent": 53,
+          "toolCallId": "call-1",
+          "terminalReferences": [
+            "call-1"
+          ]
+        },
+        {
+          "type": "terminal_update",
+          "msSinceFirstEvent": 2093,
+          "terminalId": "call-1",
+          "outputText": "QODER-ACP-1\n"
+        },
+        {
+          "type": "terminal_update",
+          "msSinceFirstEvent": 8208,
+          "terminalId": "call-1",
+          "exitStatus": {
+            "exitCode": 0
+          },
+          "outputText": "QODER-ACP-1\nQODER-ACP-2"
+        },
+        {
+          "type": "tool_call_update",
+          "msSinceFirstEvent": 8208,
+          "toolCallId": "call-1",
+          "status": "completed",
+          "terminalReferences": [
+            "call-1"
+          ]
+        }
+      ]
+    },
+    {
+      "revision": "after",
+      "t3Commit": "bae4008848d2159468c9f2ce5eac6c34bd9e3ff6",
+      "mode": "terminal-first",
+      "terminalUpdateBeforeReference": true,
+      "firstTerminalUpdateHasCommand": true,
+      "persistedProviderCommandRowCount": 2,
+      "providerCommandRows": [
+        {
+          "nativeId": "call-1",
+          "title": "Ran command",
+          "status": "completed",
+          "output": "QODER-ACP-1\nQODER-ACP-2"
+        },
+        {
+          "nativeId": "acp-agent-terminal:call-1",
+          "title": "printf 'QODER-ACP-1\\n'; sleep 8; printf 'QODER-ACP-2\\n'",
+          "status": "completed",
+          "output": null
+        }
+      ],
+      "events": [
+        {
+          "type": "tool_call_update",
+          "msSinceFirstEvent": 0,
+          "toolCallId": "call-1",
+          "status": "in_progress"
+        },
+        {
+          "type": "terminal_update",
+          "msSinceFirstEvent": 35,
+          "terminalId": "call-1",
+          "command": "printf 'QODER-ACP-1\\n'; sleep 8; printf 'QODER-ACP-2\\n'",
+          "outputText": ""
+        },
+        {
+          "type": "tool_call_update",
+          "msSinceFirstEvent": 35,
+          "toolCallId": "call-1",
+          "terminalReferences": [
+            "call-1"
+          ]
+        },
+        {
+          "type": "terminal_update",
+          "msSinceFirstEvent": 2064,
+          "terminalId": "call-1",
+          "outputText": "QODER-ACP-1\n"
+        },
+        {
+          "type": "terminal_update",
+          "msSinceFirstEvent": 8189,
+          "terminalId": "call-1",
+          "exitStatus": {
+            "exitCode": 0
+          },
+          "outputText": "QODER-ACP-1\nQODER-ACP-2"
+        },
+        {
+          "type": "tool_call_update",
+          "msSinceFirstEvent": 8189,
+          "toolCallId": "call-1",
+          "status": "completed",
+          "terminalReferences": [
+            "call-1"
+          ]
+        }
+      ]
+    },
+    {
+      "revision": "before",
+      "t3Commit": "755a820b2fa1e832571ede15cb45629402ed2606",
+      "mode": "empty-first",
+      "terminalUpdateBeforeReference": true,
+      "firstTerminalUpdateHasCommand": false,
+      "persistedProviderCommandRowCount": 2,
+      "providerCommandRows": [
+        {
+          "nativeId": "call-1",
+          "title": "Ran command",
+          "status": "completed",
+          "output": "QODER-ACP-1\nQODER-ACP-2"
+        },
+        {
+          "nativeId": "acp-agent-terminal:call-1",
+          "title": "Terminal",
+          "status": "completed",
+          "output": null
+        }
+      ],
+      "events": [
+        {
+          "type": "tool_call_update",
+          "msSinceFirstEvent": 0,
+          "toolCallId": "call-1",
+          "status": "in_progress"
+        },
+        {
+          "type": "terminal_update",
+          "msSinceFirstEvent": 45,
+          "terminalId": "call-1",
+          "outputText": ""
+        },
+        {
+          "type": "tool_call_update",
+          "msSinceFirstEvent": 45,
+          "toolCallId": "call-1",
+          "terminalReferences": [
+            "call-1"
+          ]
+        },
+        {
+          "type": "terminal_update",
+          "msSinceFirstEvent": 45,
+          "terminalId": "call-1",
+          "command": "printf 'QODER-ACP-1\\n'; sleep 8; printf 'QODER-ACP-2\\n'",
+          "outputText": ""
+        },
+        {
+          "type": "terminal_update",
+          "msSinceFirstEvent": 2082,
+          "terminalId": "call-1",
+          "outputText": "QODER-ACP-1\n"
+        },
+        {
+          "type": "terminal_update",
+          "msSinceFirstEvent": 8205,
+          "terminalId": "call-1",
+          "exitStatus": {
+            "exitCode": 0
+          },
+          "outputText": "QODER-ACP-1\nQODER-ACP-2"
+        },
+        {
+          "type": "tool_call_update",
+          "msSinceFirstEvent": 8205,
+          "toolCallId": "call-1",
+          "status": "completed",
+          "terminalReferences": [
+            "call-1"
+          ]
+        }
+      ]
+    },
+    {
+      "revision": "after",
+      "t3Commit": "bae4008848d2159468c9f2ce5eac6c34bd9e3ff6",
+      "mode": "empty-first",
+      "terminalUpdateBeforeReference": true,
+      "firstTerminalUpdateHasCommand": false,
+      "persistedProviderCommandRowCount": 1,
+      "providerCommandRows": [
+        {
+          "nativeId": "call-1",
+          "title": "Ran command",
+          "status": "completed",
+          "output": "QODER-ACP-1\nQODER-ACP-2"
+        }
+      ],
+      "events": [
+        {
+          "type": "tool_call_update",
+          "msSinceFirstEvent": 0,
+          "toolCallId": "call-1",
+          "status": "in_progress"
+        },
+        {
+          "type": "terminal_update",
+          "msSinceFirstEvent": 1,
+          "terminalId": "call-1",
+          "outputText": ""
+        },
+        {
+          "type": "tool_call_update",
+          "msSinceFirstEvent": 1,
+          "toolCallId": "call-1",
+          "terminalReferences": [
+            "call-1"
+          ]
+        },
+        {
+          "type": "terminal_update",
+          "msSinceFirstEvent": 1,
+          "terminalId": "call-1",
+          "command": "printf 'QODER-ACP-1\\n'; sleep 8; printf 'QODER-ACP-2\\n'",
+          "outputText": ""
+        },
+        {
+          "type": "terminal_update",
+          "msSinceFirstEvent": 2023,
+          "terminalId": "call-1",
+          "outputText": "QODER-ACP-1\n"
+        },
+        {
+          "type": "terminal_update",
+          "msSinceFirstEvent": 8144,
+          "terminalId": "call-1",
+          "exitStatus": {
+            "exitCode": 0
+          },
+          "outputText": "QODER-ACP-1\nQODER-ACP-2"
+        },
+        {
+          "type": "tool_call_update",
+          "msSinceFirstEvent": 8144,
+          "toolCallId": "call-1",
+          "status": "completed",
+          "terminalReferences": [
+            "call-1"
+          ]
+        }
+      ]
+    },
+    {
+      "revision": "before",
+      "t3Commit": "755a820b2fa1e832571ede15cb45629402ed2606",
+      "mode": "reference-first",
+      "terminalUpdateBeforeReference": false,
+      "firstTerminalUpdateHasCommand": true,
+      "persistedProviderCommandRowCount": 1,
+      "providerCommandRows": [
+        {
+          "nativeId": "call-1",
+          "title": "Ran command",
+          "status": "completed",
+          "output": "QODER-ACP-1\nQODER-ACP-2"
+        }
+      ],
+      "events": [
+        {
+          "type": "tool_call_update",
+          "msSinceFirstEvent": 0,
+          "toolCallId": "call-1",
+          "status": "in_progress"
+        },
+        {
+          "type": "tool_call_update",
+          "msSinceFirstEvent": 51,
+          "toolCallId": "call-1",
+          "terminalReferences": [
+            "call-1"
+          ]
+        },
+        {
+          "type": "terminal_update",
+          "msSinceFirstEvent": 51,
+          "terminalId": "call-1",
+          "command": "printf 'QODER-ACP-1\\n'; sleep 8; printf 'QODER-ACP-2\\n'",
+          "outputText": ""
+        },
+        {
+          "type": "terminal_update",
+          "msSinceFirstEvent": 2099,
+          "terminalId": "call-1",
+          "outputText": "QODER-ACP-1\n"
+        },
+        {
+          "type": "terminal_update",
+          "msSinceFirstEvent": 8223,
+          "terminalId": "call-1",
+          "exitStatus": {
+            "exitCode": 0
+          },
+          "outputText": "QODER-ACP-1\nQODER-ACP-2"
+        },
+        {
+          "type": "tool_call_update",
+          "msSinceFirstEvent": 8223,
+          "toolCallId": "call-1",
+          "status": "completed",
+          "terminalReferences": [
+            "call-1"
+          ]
+        }
+      ]
+    },
+    {
+      "revision": "after",
+      "t3Commit": "bae4008848d2159468c9f2ce5eac6c34bd9e3ff6",
+      "mode": "reference-first",
+      "terminalUpdateBeforeReference": false,
+      "firstTerminalUpdateHasCommand": true,
+      "persistedProviderCommandRowCount": 1,
+      "providerCommandRows": [
+        {
+          "nativeId": "call-1",
+          "title": "Ran command",
+          "status": "completed",
+          "output": "QODER-ACP-1\nQODER-ACP-2"
+        }
+      ],
+      "events": [
+        {
+          "type": "tool_call_update",
+          "msSinceFirstEvent": 0,
+          "toolCallId": "call-1",
+          "status": "in_progress"
+        },
+        {
+          "type": "tool_call_update",
+          "msSinceFirstEvent": 35,
+          "toolCallId": "call-1",
+          "terminalReferences": [
+            "call-1"
+          ]
+        },
+        {
+          "type": "terminal_update",
+          "msSinceFirstEvent": 35,
+          "terminalId": "call-1",
+          "command": "printf 'QODER-ACP-1\\n'; sleep 8; printf 'QODER-ACP-2\\n'",
+          "outputText": ""
+        },
+        {
+          "type": "terminal_update",
+          "msSinceFirstEvent": 2064,
+          "terminalId": "call-1",
+          "outputText": "QODER-ACP-1\n"
+        },
+        {
+          "type": "terminal_update",
+          "msSinceFirstEvent": 8186,
+          "terminalId": "call-1",
+          "exitStatus": {
+            "exitCode": 0
+          },
+          "outputText": "QODER-ACP-1\nQODER-ACP-2"
+        },
+        {
+          "type": "tool_call_update",
+          "msSinceFirstEvent": 8186,
+          "toolCallId": "call-1",
+          "status": "completed",
+          "terminalReferences": [
+            "call-1"
+          ]
+        }
+      ]
+    }
+  ]
+}
