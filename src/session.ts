@@ -206,7 +206,7 @@ export class QoderSession {
     }
     const cliPath = resolveCliPath();
     if (cliPath) options.pathToQoderCLIExecutable = cliPath;
-    log("starting query", this.sessionId, "cli:", cliPath ?? "(default)", "mode:", permissionMode);
+    log("starting query", this.sessionId, "cli:", cliPath ?? "(default)", "mode:", permissionMode, "mcp:", Object.keys(options.mcpServers ?? {}));
     this.query = query({ prompt: this.input, options });
     this.subagents.cancelTask = (taskId) => {
       void this.query?.stopTask(taskId).catch((error) => log("stopTask failed", error));
@@ -292,7 +292,9 @@ export class QoderSession {
           this.config.updateModels((message as { models?: ModelInfo[] }).models ?? []);
         } else if (message.subtype === "compact_boundary") {
           this.reports.compaction(message.uuid ?? "compaction");
-        } else if (message.subtype === "init") log("session init", message.session_id, message.model);
+        } else if (message.subtype === "init") {
+          log("session init", message.session_id, message.model, "mcp_servers:", JSON.stringify((message as { mcp_servers?: unknown }).mcp_servers));
+        }
         break;
       }
       case "result": {

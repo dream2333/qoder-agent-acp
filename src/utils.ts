@@ -1,3 +1,4 @@
+import * as fs from "node:fs";
 import type * as v2 from "@agentclientprotocol/sdk/experimental/v2/unstable";
 
 export interface Emitter {
@@ -14,6 +15,15 @@ export interface Emitter {
 
 export function log(...args: unknown[]): void {
   console.error("[qoder-agent-acp]", ...args);
+  const file = process.env.QODER_ACP_DEBUG_LOG ?? "/tmp/qoder-agent-acp.log";
+  try {
+    fs.appendFileSync(
+      file,
+      `${new Date().toISOString()} ${args.map((a) => (typeof a === "string" ? a : JSON.stringify(a))).join(" ")}\n`,
+    );
+  } catch {
+    // logging must never break the adapter
+  }
 }
 
 /** A single-consumer async queue with push semantics, for the SDK input stream. */

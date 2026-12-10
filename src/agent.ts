@@ -16,7 +16,7 @@ import { log, type Emitter } from "./utils.js";
 
 export function qoderAgentApp(): v2.AgentApp {
   let agent!: QoderAgent;
-  const caller = new McpOverAcpCaller();
+  const caller = new McpOverAcpCaller({ clientInfo: { name: "qoder-agent-acp", version: "0.1.0" } });
   return v2
     .agent({ name: "qoder-agent-acp" })
     .onConnect((connection) => {
@@ -111,7 +111,7 @@ class QoderAgent implements Emitter {
         caller: this.caller,
       }),
     );
-    log("session/new", sessionId, params.cwd);
+    log("session/new", sessionId, params.cwd, "mcpServers:", JSON.stringify(params.mcpServers ?? []));
     return { sessionId };
   }
 
