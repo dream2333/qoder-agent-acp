@@ -3,7 +3,7 @@ import * as path from "node:path";
 import { getSessionMessages, getSubagentMessages, listSubagents, type SessionMessage } from "@qoder-ai/qoder-agent-sdk";
 import type { SDKAssistantMessage, SDKUserMessage } from "@qoder-ai/qoder-agent-sdk";
 import { mapMessage } from "./sdk-to-acp.js";
-import type { Emitter } from "./emitter.js";
+import { sendSessionMessage, type Emitter } from "./emitter.js";
 import { log } from "./log.js";
 
 interface SubagentMeta {
@@ -94,25 +94,7 @@ export async function replaySession(deps: {
       title,
       state: { state: "running" },
     });
-    const prompt = meta.prompt ?? "";
-    if (prompt.length > 0) {
-      emitter.send(sessionId, {
-        sessionUpdate: "session_message",
-        messageId: meta.toolUseId,
-        senderSessionId: sessionId,
-        recipientSessionId: childSessionId,
-        recipientMessageId: meta.toolUseId,
-        content: [{ type: "text", text: prompt }],
-      });
-      emitter.send(childSessionId, {
-        sessionUpdate: "session_message",
-        messageId: meta.toolUseId,
-        senderSessionId: sessionId,
-        recipientSessionId: childSessionId,
-        senderMessageId: meta.toolUseId,
-        content: [{ type: "text", text: prompt }],
-      });
-    }
+    if (meta.prompt) sendSessionMessage(emitter, sessionId, childSessionId, meta.toolUseId, meta.prompt);
     const childEmitted = new Set<string>();
     for (const message of childMessages) {
       for (const update of mapMessage(asSdkMessage(message), childSessionId, childEmitted)) {
@@ -120,25 +102,7 @@ export async function replaySession(deps: {
       }
     }
     const reply = lastAssistantText(childMessages);
-    if (reply.length > 0) {
-      const replyId = `${meta.toolUseId}:reply`;
-      emitter.send(childSessionId, {
-        sessionUpdate: "session_message",
-        messageId: replyId,
-        senderSessionId: childSessionId,
-        recipientSessionId: sessionId,
-        recipientMessageId: replyId,
-        content: [{ type: "text", text: reply }],
-      });
-      emitter.send(sessionId, {
-        sessionUpdate: "session_message",
-        messageId: replyId,
-        senderSessionId: childSessionId,
-        recipientSessionId: sessionId,
-        senderMessageId: replyId,
-        content: [{ type: "text", text: reply }],
-      });
-    }
+    if (reply) sendSessionMessage(emitter, childSessionId, sessionId, `${meta.toolUseId}:reply`, reply);
     emitter.send(sessionId, {
       sessionUpdate: "subagent_update",
       sessionId: childSessionId,

@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import type * as v2 from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import type { AnnouncedChildren } from "./child-guard.js";
-import type { Emitter } from "./emitter.js";
+import { sendSessionMessage, type Emitter } from "./emitter.js";
 import { log } from "./log.js";
+import { textOf } from "./sdk-to-acp.js";
 
 interface Child {
   sessionId: string;
@@ -14,6 +15,7 @@ interface Child {
   background: boolean;
   openRequests: number;
   announced: boolean;
+  promptSent: boolean;
   terminal?: { stopReason: "end_turn" | "error" | "cancelled"; error?: string };
   summary?: string;
   replyText?: string;
@@ -41,10 +43,6 @@ export class Subagents {
     private readonly children: AnnouncedChildren,
   ) {}
 
-  childOfSession(sessionId: string): Child | undefined {
-    return this.bySession.get(sessionId);
-  }
-
   childOfAgent(agentId: string): Child | undefined {
     return this.byTask.get(agentId) ?? this.byLaunch.get(agentId);
   }
@@ -63,7 +61,7 @@ export class Subagents {
     const existing = this.byLaunch.get(toolUseId);
     if (existing) {
       existing.title ??= identity.title;
-      existing.prompt ??= identity.prompt;
+      if (!existing.prompt) existing.prompt = identity.prompt;
       existing.background = existing.background || identity.background === true;
       this.maybeAnnounce(existing);
       return;
@@ -86,6 +84,7 @@ export class Subagents {
         background: false,
         openRequests: 0,
         announced: false,
+        promptSent: false,
         resultArrived: false,
         finished: false,
         buffer: [],
@@ -95,7 +94,7 @@ export class Subagents {
     }
     child.taskId = message.task_id;
     child.description ??= message.description;
-    child.prompt ??= message.prompt;
+    if (!child.prompt) child.prompt = message.prompt;
     const launchId = message.tool_use_id ?? undefined;
     if (launchId) {
       child.launchId = launchId;
@@ -103,7 +102,7 @@ export class Subagents {
       const pending = this.pendingLaunches.get(launchId);
       if (pending) {
         child.title ??= pending.title;
-        child.prompt ??= pending.prompt;
+        if (!child.prompt) child.prompt = pending.prompt;
         child.background = child.background || pending.background === true;
         this.pendingLaunches.delete(launchId);
       }
@@ -140,9 +139,13 @@ export class Subagents {
   }
 
   /** The Agent tool_result on the parent carries the child's answer. */
-  handleLaunchResult(launchId: string, text: string, failed: boolean): void {
+  handleLaunchResult(launchId: string, content: unknown, failed: boolean): void {
     const child = this.byLaunch.get(launchId);
-    if (!child) return;
+    if (!child) {
+      this.pendingLaunches.delete(launchId);
+      return;
+    }
+    const text = textOf(content);
     child.replyText = text;
     child.resultArrived = true;
     if (failed && !child.terminal) child.terminal = { stopReason: "error", error: text };
@@ -212,7 +215,11 @@ export class Subagents {
   }
 
   private maybeAnnounce(child: Child): void {
-    if (child.announced || !child.taskId || !child.launchId) return;
+    if (child.announced) {
+      this.sendLaunchPrompt(child);
+      return;
+    }
+    if (!child.taskId || !child.launchId) return;
     child.announced = true;
     const title = child.title ?? child.description ?? "Subagent";
     this.emitter.send(this.rootSessionId, {
@@ -231,27 +238,15 @@ export class Subagents {
       capabilities: { cancel: {} },
     });
     this.emitter.send(child.sessionId, { sessionUpdate: "state_update", state: "running" });
-    if (child.prompt) {
-      // The launch prompt in both transcripts, linked by the launch's id.
-      this.emitter.send(this.rootSessionId, {
-        sessionUpdate: "session_message",
-        messageId: child.launchId,
-        senderSessionId: this.rootSessionId,
-        recipientSessionId: child.sessionId,
-        recipientMessageId: child.launchId,
-        content: [{ type: "text", text: child.prompt }],
-      });
-      this.emitter.send(child.sessionId, {
-        sessionUpdate: "session_message",
-        messageId: child.launchId,
-        senderSessionId: this.rootSessionId,
-        recipientSessionId: child.sessionId,
-        senderMessageId: child.launchId,
-        content: [{ type: "text", text: child.prompt }],
-      });
-    }
+    this.sendLaunchPrompt(child);
     for (const update of child.buffer.splice(0)) this.emitter.send(child.sessionId, update);
     this.maybeFinish(child);
+  }
+
+  private sendLaunchPrompt(child: Child): void {
+    if (!child.announced || child.promptSent || !child.launchId || !child.prompt) return;
+    child.promptSent = true;
+    sendSessionMessage(this.emitter, this.rootSessionId, child.sessionId, child.launchId, child.prompt);
   }
 
   private setTerminal(taskId: string, stopReason: IdleStop, summary?: string): void {
@@ -264,31 +259,16 @@ export class Subagents {
 
   /** End sequence once the terminal state and the launch result are both known. */
   private maybeFinish(child: Child): void {
-    const settled = child.background ? child.resultArrived || child.terminal !== undefined : child.resultArrived;
-    if (child.finished || !child.announced || !child.terminal || !settled || !child.launchId) {
+    if (child.finished || !child.announced || !child.terminal || !child.launchId) {
+      return;
+    }
+    if (!child.background && !child.resultArrived) {
       return;
     }
     child.finished = true;
     const replyId = `${child.launchId}:reply`;
     const text = child.background ? child.summary || child.replyText || "" : (child.replyText ?? "");
-    if (text.length > 0) {
-      this.emitter.send(child.sessionId, {
-        sessionUpdate: "session_message",
-        messageId: replyId,
-        senderSessionId: child.sessionId,
-        recipientSessionId: this.rootSessionId,
-        recipientMessageId: replyId,
-        content: [{ type: "text", text }],
-      });
-      this.emitter.send(this.rootSessionId, {
-        sessionUpdate: "session_message",
-        messageId: replyId,
-        senderSessionId: child.sessionId,
-        recipientSessionId: this.rootSessionId,
-        senderMessageId: replyId,
-        content: [{ type: "text", text }],
-      });
-    }
+    if (text) sendSessionMessage(this.emitter, child.sessionId, this.rootSessionId, replyId, text);
     const idle: v2.StateUpdate =
       child.terminal.stopReason === "error"
         ? {

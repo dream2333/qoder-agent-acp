@@ -21,11 +21,11 @@ const TOOL_KINDS: Record<string, v2.ToolKind> = {
   TodoWrite: "think",
 };
 
-export function toolKind(name: string): v2.ToolKind {
+function toolKind(name: string): v2.ToolKind {
   return TOOL_KINDS[name] ?? "other";
 }
 
-export function toolTitle(name: string, input: Record<string, unknown>): string {
+function toolTitle(name: string, input: Record<string, unknown>): string {
   const pick = (key: string): string | undefined => {
     const value = input[key];
     return typeof value === "string" && value.length > 0 ? value : undefined;
@@ -37,13 +37,30 @@ export function toolTitle(name: string, input: Record<string, unknown>): string 
   return `${name}: ${short}`;
 }
 
-function textOf(content: unknown): string {
+export function describeToolCall(toolCallId: string, name: string, input: Record<string, unknown>, cwd?: string) {
+  const diff = cwd ? editDiff(name, input, cwd) : undefined;
+  return {
+    toolCallId,
+    name,
+    kind: toolKind(name),
+    title: toolTitle(name, input),
+    rawInput: input,
+    ...(diff ? { content: [diffContent(diff)] } : {}),
+  };
+}
+
+export function textOf(content: unknown): string {
   if (typeof content === "string") return content;
   if (Array.isArray(content)) {
     return content
-      .map((block) =>
-        typeof block === "object" && block !== null && (block as { type?: string }).type === "text"
-          ? ((block as { text?: string }).text ?? "")
+      .map((block: unknown) =>
+        block &&
+        typeof block === "object" &&
+        "type" in block &&
+        block.type === "text" &&
+        "text" in block &&
+        typeof block.text === "string"
+          ? block.text
           : "",
       )
       .join("");
@@ -58,7 +75,7 @@ export function mapMessage(
   emitted: Set<string>,
   ledger?: StreamLedger,
   cwd?: string,
-  suppress?: Set<string>,
+  isSuppressed?: (toolCallId: string) => boolean,
 ): v2.SessionUpdate[] {
   const updates: v2.SessionUpdate[] = [];
   const messageId = (message.type === "assistant" ? ledger?.messageId() : undefined) ?? message.uuid ?? sessionId;
@@ -99,23 +116,17 @@ export function mapMessage(
         content: { type: "text", text },
       });
     } else if (type === "tool_use" && typeof block.id === "string" && typeof block.name === "string") {
-      if (emitted.has(block.id) || suppress?.has(block.id)) continue;
+      if (emitted.has(block.id) || isSuppressed?.(block.id)) continue;
       emitted.add(block.id);
       const input = (block.input ?? {}) as Record<string, unknown>;
-      const diff = cwd ? editDiff(block.name, input, cwd) : undefined;
       updates.push({
         sessionUpdate: "tool_call_update",
-        toolCallId: block.id,
-        name: block.name,
-        title: toolTitle(block.name, input),
-        kind: toolKind(block.name),
+        ...describeToolCall(block.id, block.name, input, cwd),
         status: "in_progress",
-        rawInput: input,
-        ...(diff ? { content: [diffContent(diff)] } : {}),
         _meta: { claudeCode: { toolName: block.name } },
       });
     } else if (type === "tool_result" && typeof block.tool_use_id === "string") {
-      if (suppress?.has(block.tool_use_id)) continue;
+      if (isSuppressed?.(block.tool_use_id)) continue;
       const failed = block.is_error === true;
       const text = textOf(block.content);
       updates.push({

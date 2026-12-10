@@ -373,6 +373,7 @@ describe("acp scenarios", () => {
       script: async (ctx) => {
         ctx.emit(msg.toolUse("a1", "call_tc1", "TaskCreate", { subject: "step one", description: "d" }));
         ctx.emit(msg.toolResult("u1", "call_tc1", JSON.stringify({ task: { id: "1", subject: "step one" } })));
+        ctx.emit(msg.toolResult("duplicate", "call_tc1", JSON.stringify({ task: { id: "1", subject: "step one" } })));
         ctx.emit(msg.toolUse("a2", "call_tu1", "TaskUpdate", { taskId: "1", status: "in_progress" }));
         ctx.emit(msg.toolResult("u2", "call_tu1", JSON.stringify({ ok: true })));
         ctx.emit(msg.result());
@@ -388,7 +389,7 @@ describe("acp scenarios", () => {
       { content: "step one", priority: "medium", status: "in_progress" },
     ]);
     const toolCalls = lines.filter(
-      (e) => e.params?.update?.sessionUpdate === "tool_call_update" && e.params?.update?.name === "TaskCreate",
+      (e) => e.params?.update?.sessionUpdate === "tool_call_update" && e.params?.update?.toolCallId === "call_tc1",
     );
     expect(toolCalls.length).toBe(0);
     await snapshot("plan-tasks", output);
@@ -474,6 +475,35 @@ describe("acp scenarios", () => {
     });
     expect(output).toContain('"method":"elicitation/create"');
     await snapshot("elicitation-form", output);
+  });
+
+  it.each([false, true])("pairs the subagent launch once when task_started arrives first: %s", async (taskFirst) => {
+    const events: Array<{ sessionId: string; update: Record<string, unknown> }> = [];
+    await runScenario({
+      onUpdate: (event) => events.push(event),
+      script: async (ctx) => {
+        const start = msg.taskStarted("task1", "call_agent1", "inspect", "");
+        const launch = msg.toolUse("a1", "call_agent1", "Agent", { prompt: "Inspect the project" });
+        for (const message of taskFirst ? [start, launch, launch] : [launch, start, launch]) ctx.emit(message);
+        ctx.emit(msg.assistantText("child", "Inspected", "call_agent1"));
+        ctx.emit(msg.toolResult("u1", "call_agent1", "done"));
+        ctx.emit(msg.taskNotification("task1", "completed"));
+        ctx.emit(msg.result());
+      },
+    });
+    const announcement = events.find(({ update }) => update.sessionUpdate === "subagent_update");
+    const pair = events.filter(
+      ({ update }) => update.sessionUpdate === "session_message" && update.messageId === "call_agent1",
+    );
+    expect(announcement).toBeDefined();
+    expect(pair).toMatchObject([
+      { sessionId: announcement?.sessionId, update: { recipientMessageId: "call_agent1" } },
+      { sessionId: announcement?.update.sessionId, update: { senderMessageId: "call_agent1" } },
+    ]);
+    for (const event of pair) {
+      expect(event.update.content).toEqual([{ type: "text", text: "Inspect the project" }]);
+      expect(events.indexOf(event)).toBeGreaterThan(announcement ? events.indexOf(announcement) : -1);
+    }
   });
 
   it("subagent-background", async () => {

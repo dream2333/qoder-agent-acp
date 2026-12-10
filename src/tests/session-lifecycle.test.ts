@@ -150,6 +150,39 @@ describe("session lifecycle", () => {
     expect(launches).toEqual(["default", "default"]);
   });
 
+  it("restarts without the old reasoning flag when the next model does not support it", async () => {
+    const current = open();
+    const launches: Array<{ model: unknown; extraArgs: unknown }> = [];
+    const finish = gate();
+    setScript(async (ctx) => {
+      const launch = launches.push({ model: ctx.options.model, extraArgs: ctx.options.extraArgs });
+      await ctx.promptReceived(1);
+      if (launch === 2) await finish.promise;
+      ctx.emit(msg.result());
+    });
+    const set = (configId: string, value: string) =>
+      current.setConfigOption({ sessionId, configId, type: "id", value });
+    try {
+      await current.prompt(prompt("first"));
+      await vi.waitFor(() => expect(current.currentState()).toMatchObject({ state: "idle", stopReason: "end_turn" }));
+      await set("effort", "high");
+      await current.prompt(prompt("with high effort"));
+      const options = await set("model", "model-b");
+      expect(options.configOptions.some((option) => option.configId === "effort")).toBe(false);
+      const next = current.prompt(prompt("without high effort"));
+      expect(launches).toHaveLength(2);
+      finish.release();
+      await next;
+      expect(launches).toEqual([
+        { model: undefined, extraArgs: undefined },
+        { model: undefined, extraArgs: { "reasoning-effort": "high" } },
+        { model: "model-b", extraArgs: undefined },
+      ]);
+    } finally {
+      finish.release();
+    }
+  });
+
   it("does not let a retired query's EOF end a newly queued turn", async () => {
     const current = open();
     const finishFirst = gate();

@@ -59,4 +59,26 @@ describe("SessionConfig", () => {
     ).rejects.toMatchObject({ code: -32602 });
     expect(config.options()).toEqual(before);
   });
+
+  it("clears an unsupported override when switching models or refreshing the catalog", async () => {
+    const config = new SessionConfig(vi.fn());
+    const other = { ...reasoning, value: "other", efforts: ["low"] };
+    config.seed([reasoning, other], reasoning.value, undefined);
+    const set = (configId: string, value: string) =>
+      config.set({ sessionId: "test-session", configId, type: "id", value }, undefined);
+
+    await set("effort", "high");
+    await set("model", other.value);
+    expect(config.currentEffort()).toBeUndefined();
+    expect(config.options()[1]).toMatchObject({ configId: "effort", currentValue: "low" });
+
+    await set("effort", "low");
+    config.updateModels([{ ...other, efforts: ["medium"], defaultEffort: "invalid" }]);
+    expect(config.currentEffort()).toBeUndefined();
+    expect(config.options()[1]).toMatchObject({ configId: "effort", currentValue: "medium" });
+
+    config.seed([basic], "missing", undefined);
+    expect(config.modelOverride()).toBeUndefined();
+    expect(config.options()[0]).toMatchObject({ configId: "model", currentValue: basic.value });
+  });
 });

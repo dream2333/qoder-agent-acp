@@ -1,7 +1,7 @@
 import type * as v2 from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import type { Emitter } from "./emitter.js";
 
-export const PLAN_TOOLS = new Set(["TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet"]);
+const PLAN_TOOLS = new Set(["TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet"]);
 
 interface Entry {
   content: string;
@@ -10,6 +10,7 @@ interface Entry {
 
 /** Task tools and TodoWrite traffic as ACP plan updates. */
 export class PlanTracker {
+  private readonly toolCalls = new Map<string, string | undefined>();
   private entries = new Map<string, Entry>();
   private todoEntries: Entry[] | undefined;
   private hadEntries = false;
@@ -19,7 +20,11 @@ export class PlanTracker {
     private readonly emitter: Emitter,
   ) {}
 
-  noteToolUse(name: string, input: Record<string, unknown>): void {
+  readonly ownsToolCall = (id: string): boolean => this.toolCalls.has(id);
+
+  noteToolUse(id: string, name: string, input: Record<string, unknown>): void {
+    if (!PLAN_TOOLS.has(name) || this.toolCalls.has(id)) return;
+    this.toolCalls.set(id, name);
     if (name === "TodoWrite" && Array.isArray(input.todos)) {
       this.todoEntries = input.todos.map((raw) => {
         const todo = raw as Record<string, unknown>;
@@ -41,8 +46,18 @@ export class PlanTracker {
     }
   }
 
-  noteToolResult(name: string, output: unknown): void {
-    const data = (output ?? {}) as Record<string, unknown>;
+  noteToolResult(id: string, output: unknown): void {
+    const name = this.toolCalls.get(id);
+    if (name === undefined) return;
+    // Keep ownership until the turn ends so duplicate results stay hidden.
+    this.toolCalls.set(id, undefined);
+    if ((name !== "TaskCreate" && name !== "TaskList") || typeof output !== "string") return;
+    let data: Record<string, unknown>;
+    try {
+      data = (JSON.parse(output) ?? {}) as Record<string, unknown>;
+    } catch {
+      return;
+    }
     if (name === "TaskCreate") {
       const task = data.task as { id?: string; subject?: string } | undefined;
       if (task?.id) {
@@ -64,6 +79,10 @@ export class PlanTracker {
         this.publish();
       }
     }
+  }
+
+  finishTurn(): void {
+    this.toolCalls.clear();
   }
 
   private publish(): void {

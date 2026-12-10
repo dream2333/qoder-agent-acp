@@ -20,7 +20,7 @@ import { SessionConfig } from "./config-options.js";
 import { makeOnElicitation } from "./elicitation.js";
 import { convertMcpServers, type McpBridgeDeps } from "./mcp-bridge.js";
 import { makeCanUseTool } from "./permissions.js";
-import { PLAN_TOOLS, PlanTracker } from "./plans.js";
+import { PlanTracker } from "./plans.js";
 import { SessionReports } from "./reports.js";
 import { mapMessage } from "./sdk-to-acp.js";
 import { StreamLedger } from "./stream.js";
@@ -55,6 +55,8 @@ type SDKContentBlock = { type: string; [key: string]: unknown };
 interface ActiveQuery {
   query: Query;
   input: Pushable<SDKUserMessage>;
+  effort: string | undefined;
+  mcpDisposers: Array<() => Promise<void>>;
 }
 
 function promptImages(blocks: v2.ContentBlock[]): SDKContentBlock[] {
@@ -94,7 +96,6 @@ export class QoderSession {
   private readonly config: SessionConfig;
   private readonly plans: PlanTracker;
   private readonly reports: SessionReports;
-  private readonly planToolIds = new Map<string, string>();
   private readonly promptKeys = new Map<string, Promise<v2.PromptResponse>>();
   private readonly queue: Array<{
     params: v2.PromptRequest;
@@ -106,7 +107,6 @@ export class QoderSession {
   private disposed = false;
   private cancelled = false;
   private authExpired = false;
-  private mcpToolUseId: string | undefined;
   private hasStarted = false;
   private pendingRestart = false;
   private lastState: v2.StateUpdate = { state: "idle" };
@@ -114,7 +114,6 @@ export class QoderSession {
     string,
     { executionId?: string; sequence: number; lastOutput: string; finalized: boolean }
   >();
-  private readonly mcpDisposers: Array<() => Promise<void>> = [];
 
   readonly additionalDirectories: string[] | undefined;
 
@@ -149,13 +148,21 @@ export class QoderSession {
 
   async setConfigOption(params: v2.SetSessionConfigOptionRequest): Promise<v2.SetSessionConfigOptionResponse> {
     const configOptions = await this.config.set(params, this.active?.query);
-    if (params.configId === "effort" && this.active) {
-      // No runtime effort API: the flag applies at launch, so restart the
-      // query on the same conversation once the turn is idle.
-      if (this.lastState.state === "running") this.pendingRestart = true;
-      else await this.stopQuery();
-    }
+    if (params.configId !== "mode") await this.syncQueryEffort();
     return { configOptions };
+  }
+
+  private syncQueryEffort(): Promise<void> | undefined {
+    const run = this.active;
+    if (!run) return;
+    // Reasoning effort is a launch flag. Compare with the running query so
+    // switching models or refreshing the catalog can also clear a stale flag.
+    this.pendingRestart = run.effort !== this.config.currentEffort();
+    if (this.pendingRestart && this.lastState.state === "idle") {
+      this.pendingRestart = false;
+      return this.stopQuery();
+    }
+    return undefined;
   }
 
   private stopQuery(): Promise<void> {
@@ -164,8 +171,14 @@ export class QoderSession {
     this.active = undefined;
     run.input.end();
     this.stopping = Promise.resolve()
-      .then(() => run.query.close())
-      .catch((error) => log("query close failed", error))
+      .then(async () => {
+        await Promise.allSettled([
+          Promise.resolve()
+            .then(() => run.query.close())
+            .catch((error) => log("query close failed", error)),
+          ...run.mcpDisposers.map((dispose) => Promise.resolve().then(dispose)),
+        ]);
+      })
       .finally(() => {
         this.stopping = undefined;
         this.startNextPrompt();
@@ -253,11 +266,7 @@ export class QoderSession {
     for (const { reject } of this.queue.splice(0)) {
       reject(RequestError.invalidParams("Session is closed"));
     }
-    const stopping = this.stopQuery();
-    for (const disposer of this.mcpDisposers.splice(0)) {
-      await disposer().catch(() => {});
-    }
-    await stopping;
+    await this.stopQuery();
   }
 
   private ensureQuery(): ActiveQuery {
@@ -302,28 +311,15 @@ export class QoderSession {
         this.settings.onAuthExpired?.();
       },
     };
+    const mcpDisposers: ActiveQuery["mcpDisposers"] = [];
     if (bridge) {
       const deps: McpBridgeDeps = {
         ctx: bridge.ctx,
         caller: bridge.caller,
         sessionId: this.sessionId,
-        currentToolUseId: () => this.mcpToolUseId,
-        disposers: this.mcpDisposers,
+        disposers: mcpDisposers,
       };
       options.mcpServers = convertMcpServers(bridge.mcpServers, deps);
-      options.hooks = {
-        PreToolUse: [
-          {
-            matcher: "mcp__.*",
-            hooks: [
-              async (_input, toolUseID) => {
-                this.mcpToolUseId = toolUseID;
-                return {};
-              },
-            ],
-          },
-        ],
-      };
     }
     const cliPath = resolveCliPath();
     if (cliPath) options.pathToQoderCLIExecutable = cliPath;
@@ -339,7 +335,7 @@ export class QoderSession {
       "mcp:",
       Object.keys(options.mcpServers ?? {}),
     );
-    const run = { query: query({ prompt: input, options }), input };
+    const run = { query: query({ prompt: input, options }), input, effort, mcpDisposers };
     this.active = run;
     this.authExpired = false;
     this.subagents.cancelTask = (taskId) => {
@@ -352,6 +348,7 @@ export class QoderSession {
         this.hasStarted = true;
         this.config.seed(init.models ?? [], init.models?.find((m) => m.isDefault)?.value, init.permissionMode);
         this.reports.commands(init.commands ?? []);
+        void this.syncQueryEffort();
       })
       .catch((error) => log("initializationResult failed", error));
     void this.runPump(run);
@@ -404,14 +401,7 @@ export class QoderSession {
         if (message.type === "assistant") this.noteLaunches(message);
         if (message.type === "user") this.noteResults(message);
         const ledger = message.type === "assistant" && !parent ? this.ledger : undefined;
-        const updates = mapMessage(
-          message,
-          this.sessionId,
-          this.emitted,
-          ledger,
-          this.cwd,
-          new Set(this.planToolIds.keys()),
-        );
+        const updates = mapMessage(message, this.sessionId, this.emitted, ledger, this.cwd, this.plans.ownsToolCall);
         for (const update of updates) {
           if (
             update.sessionUpdate === "tool_call_update" &&
@@ -475,6 +465,7 @@ export class QoderSession {
         else if (message.subtype === "task_notification") this.subagents.handleTaskNotification(message);
         else if (message.subtype === "available_models_update") {
           this.config.updateModels((message as { models?: ModelInfo[] }).models ?? []);
+          void this.syncQueryEffort();
         } else if (message.subtype === "compact_boundary") {
           this.reports.compaction(message.uuid ?? "compaction");
         } else if (message.subtype === "init") {
@@ -510,10 +501,8 @@ export class QoderSession {
     for (const block of content) {
       if (block.type !== "tool_use" || typeof block.id !== "string" || typeof block.name !== "string") continue;
       const input = (block.input ?? {}) as Record<string, unknown>;
-      if (PLAN_TOOLS.has(block.name)) {
-        this.planToolIds.set(block.id, block.name);
-        this.plans.noteToolUse(block.name, input);
-      } else if (block.name === "Agent" || block.name === "Task") {
+      this.plans.noteToolUse(block.id, block.name, input);
+      if (block.name === "Agent" || block.name === "Task") {
         this.subagents.handleLaunchToolUse(block.id, input);
       }
     }
@@ -525,35 +514,14 @@ export class QoderSession {
     for (const raw of content) {
       const block = raw as Record<string, unknown>;
       if (block.type !== "tool_result" || typeof block.tool_use_id !== "string") continue;
-      const planTool = this.planToolIds.get(block.tool_use_id);
-      if (planTool) {
-        const text = typeof block.content === "string" ? block.content : "";
-        try {
-          this.plans.noteToolResult(planTool, JSON.parse(text) as unknown);
-        } catch {
-          // not JSON: nothing to track
-        }
-        continue;
-      }
-      const child = this.subagents.childOfLaunch(block.tool_use_id);
-      if (!child) continue;
-      const text =
-        typeof block.content === "string"
-          ? block.content
-          : Array.isArray(block.content)
-            ? block.content
-                .map((b) => {
-                  const item = b as Record<string, unknown>;
-                  return item.type === "text" && typeof item.text === "string" ? item.text : "";
-                })
-                .join("")
-            : "";
-      this.subagents.handleLaunchResult(block.tool_use_id, text, block.is_error === true);
+      this.plans.noteToolResult(block.tool_use_id, block.content);
+      this.subagents.handleLaunchResult(block.tool_use_id, block.content, block.is_error === true);
     }
   }
 
   private closeTurn(state: v2.StateUpdate): void {
     this.lastState = state;
+    this.plans.finishTurn();
     if (state.state === "idle" && state.stopReason === "cancelled") {
       this.subagents.cancelUnfinished();
     }

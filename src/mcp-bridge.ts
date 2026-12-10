@@ -1,15 +1,14 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import { McpOverAcpCaller, type HasConnectionContext } from "@agentclientprotocol/sdk/experimental/v2/unstable";
+import type { McpOverAcpCaller, HasConnectionContext } from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import type * as v2 from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import type { McpServerConfig } from "@qoder-ai/qoder-agent-sdk";
 import { log } from "./log.js";
 
 export interface McpBridgeDeps {
   ctx: HasConnectionContext;
-  caller: McpOverAcpCaller;
+  caller: Pick<McpOverAcpCaller, "request">;
   sessionId: string;
-  currentToolUseId: () => string | undefined;
   /** Cleanup hooks run when the session closes (e.g. mcp/disconnect). */
   disposers: Array<() => Promise<void>>;
 }
@@ -39,59 +38,69 @@ function acpBridge(server: v2.McpServerAcp, deps: McpBridgeDeps): McpServerConfi
   )[contextSymbol];
   if (typeof getConnection !== "function") throw new Error("ACP context connection symbol is not callable");
   const connection = getConnection.call(deps.ctx);
-  let connectionId: string | undefined;
-  let negotiatedVersion = "2026-07-28";
-  // One shared handshake promise: concurrent callers wait on the same
-  // connect/initialize, and a failed attempt resets so the next call retries.
-  let handshake: Promise<void> | undefined;
+  let closed = false;
+  let release: (() => Promise<void>) | undefined;
+  let handshake: Promise<{ connectionId: string; version: string }> | undefined;
 
-  function ensureHandshake(): Promise<void> {
-    if (!handshake) {
-      handshake = (async () => {
-        const res = await raw.request("mcp/connect", { serverId: server.serverId });
-        if (typeof res.connectionId !== "string") {
-          throw new Error("mcp/connect returned no connectionId");
-        }
-        connectionId = res.connectionId;
-        deps.disposers.push(async () => {
-          try {
-            await raw.request("mcp/disconnect", { connectionId });
-          } catch {
-            log("mcp disconnect failed", server.name);
-          }
-        });
-        const init = await connection.sendRequest("mcp/message", {
-          connectionId,
-          method: "initialize",
-          params: {
-            protocolVersion: "2026-07-28",
-            capabilities: {},
-            clientInfo: { name: "qoder-agent-acp", version: "0.1.0" },
-          },
-        });
-        negotiatedVersion = typeof init.protocolVersion === "string" ? init.protocolVersion : "2025-06-18";
-        log("mcp negotiated", server.name);
-        await connection.sendNotification("mcp/message", {
-          connectionId,
-          method: "notifications/initialized",
-          params: {},
-        });
-      })().catch((error) => {
-        handshake = undefined;
-        connectionId = undefined;
-        throw error;
+  deps.disposers.push(async () => {
+    closed = true;
+    await release?.();
+  });
+
+  async function connect(): Promise<{ connectionId: string; version: string }> {
+    const response = await raw.request("mcp/connect", { serverId: server.serverId });
+    const { connectionId } = response;
+    if (typeof connectionId !== "string") throw new Error("mcp/connect returned no connectionId");
+
+    // This cleanup belongs to this ID, including when initialization fails or
+    // the query closes before the connect response returns.
+    let disconnecting: Promise<void> | undefined;
+    const disconnect = () =>
+      (disconnecting ??= raw
+        .request("mcp/disconnect", { connectionId })
+        .then(() => {})
+        .catch(() => log("mcp disconnect failed", server.name)));
+    release = disconnect;
+    try {
+      if (closed) throw new Error("ACP MCP bridge is closed");
+      const init = await connection.sendRequest("mcp/message", {
+        connectionId,
+        method: "initialize",
+        params: {
+          protocolVersion: "2026-07-28",
+          capabilities: {},
+          clientInfo: { name: "qoder-agent-acp", version: "0.1.0" },
+        },
       });
+      if (closed) throw new Error("ACP MCP bridge is closed");
+      await connection.sendNotification("mcp/message", {
+        connectionId,
+        method: "notifications/initialized",
+        params: {},
+      });
+      log("mcp negotiated", server.name);
+      return { connectionId, version: typeof init.protocolVersion === "string" ? init.protocolVersion : "2025-06-18" };
+    } catch (error) {
+      await disconnect();
+      release = undefined;
+      throw error;
     }
-    return handshake;
   }
 
   // T3 nightlies implement the older stateful MCP-over-ACP draft
   // (connect/connectionId) while the npm SDK caller speaks the newer stateless
   // one. Try the connection handshake first; fall back to the SDK caller.
   async function sendMcp(method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
+    if (closed) throw new Error("ACP MCP bridge is closed");
+    let connectionInfo;
     try {
-      await ensureHandshake();
-    } catch {
+      handshake ??= connect().catch((error) => {
+        handshake = undefined;
+        throw error;
+      });
+      connectionInfo = await handshake;
+    } catch (error) {
+      if (closed) throw error;
       log("mcp handshake failed, falling back to SDK caller", server.name);
       const outcome = await deps.caller.request(deps.ctx, server.serverId, method, params, {
         sessionId: deps.sessionId,
@@ -99,13 +108,15 @@ function acpBridge(server: v2.McpServerAcp, deps: McpBridgeDeps): McpServerConfi
       if ("error" in outcome) throw new Error(outcome.error.message ?? "MCP request failed");
       return outcome.result as Record<string, unknown>;
     }
-    const useMeta = negotiatedVersion === "2026-07-28";
+    if (closed) throw new Error("ACP MCP bridge is closed");
+    const { connectionId, version } = connectionInfo;
+    const useMeta = version === "2026-07-28";
     const requestParams = useMeta
       ? {
           ...params,
           _meta: {
             ...(params._meta as Record<string, unknown> | undefined),
-            "io.modelcontextprotocol/protocolVersion": negotiatedVersion,
+            "io.modelcontextprotocol/protocolVersion": version,
             "io.modelcontextprotocol/clientCapabilities": {},
             "io.modelcontextprotocol/clientInfo": { name: "qoder-agent-acp", version: "0.1.0" },
           },

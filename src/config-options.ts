@@ -24,21 +24,27 @@ export class SessionConfig {
 
   seed(models: ModelInfo[], currentModel: string | undefined, mode: PermissionMode | undefined): void {
     this.models = models;
-    if (!this.modelSelected || !models.some((m) => m.value === this.currentModel)) {
-      this.currentModel = currentModel ?? models.find((m) => m.isDefault)?.value ?? models[0]?.value;
-      this.modelSelected = false;
-    }
+    this.selectModel(this.modelOverride(), this.modelSelected, currentModel);
     if (mode && !this.modeSelected) this.mode = mode;
     this.onChange(this.options());
   }
 
   updateModels(models: ModelInfo[]): void {
     this.models = models;
-    if (!this.currentModel || !models.some((m) => m.value === this.currentModel)) {
-      this.currentModel = models.find((m) => m.isDefault)?.value ?? models[0]?.value;
-      this.modelSelected = false;
-    }
+    this.selectModel(this.currentModel, this.modelSelected);
     this.onChange(this.options());
+  }
+
+  private selectModel(value: string | undefined, explicit: boolean, reportedModel?: string): void {
+    const preferred = this.models.find((model) => model.value === value);
+    const model =
+      preferred ??
+      this.models.find((item) => item.value === reportedModel) ??
+      this.models.find((item) => item.isDefault) ??
+      this.models[0];
+    this.currentModel = model?.value;
+    this.modelSelected = preferred !== undefined && explicit;
+    if (this.effort !== undefined && !model?.efforts?.includes(this.effort)) this.effort = undefined;
   }
 
   options(): v2.SessionConfigOption[] {
@@ -62,12 +68,15 @@ export class SessionConfig {
     const efforts = model?.efforts ?? [];
     const [firstEffort] = efforts;
     if (firstEffort !== undefined) {
+      const declaredDefault = model?.defaultEffort;
       options.push({
         configId: "effort",
         name: "Reasoning effort",
         category: "thought_level",
         type: "select",
-        currentValue: this.effort ?? model?.defaultEffort ?? firstEffort,
+        currentValue:
+          this.effort ??
+          (declaredDefault !== undefined && efforts.includes(declaredDefault) ? declaredDefault : firstEffort),
         options: efforts.map((e) => ({ value: e, name: e })),
       });
     }
@@ -108,8 +117,7 @@ export class SessionConfig {
         throw RequestError.invalidParams(`Unknown model: ${value}`);
       }
       await query?.setModel(value);
-      this.currentModel = value;
-      this.modelSelected = true;
+      this.selectModel(value, true);
     } else if (params.configId === "effort") {
       const model = this.models.find((m) => m.value === this.currentModel);
       if (!(model?.efforts ?? []).includes(value)) {
