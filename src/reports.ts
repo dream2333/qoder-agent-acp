@@ -1,5 +1,5 @@
 import type * as v2 from "@agentclientprotocol/sdk/experimental/v2/unstable";
-import type { Query, SDKResultMessage, SlashCommand } from "@qoder-ai/qoder-agent-sdk";
+import type { ModelInfo, Query, SDKResultMessage, SlashCommand } from "@qoder-ai/qoder-agent-sdk";
 import { log, type Emitter } from "./utils.js";
 
 /** Usage, title, commands and compaction reports around a turn. */
@@ -29,19 +29,29 @@ export class SessionReports {
     });
   }
 
-  turnEnded(result: SDKResultMessage, query: Query | undefined): void {
+  turnEnded(result: SDKResultMessage, query: Query | undefined, catalog: ModelInfo[] = []): void {
     const usage = result.usage as unknown as Record<string, number | undefined> | undefined;
     const input = usage?.input_tokens ?? 0;
     const output = usage?.output_tokens ?? 0;
     const cachedRead = usage?.cache_read_input_tokens ?? 0;
     const cachedWrite = usage?.cache_creation_input_tokens ?? 0;
-    const modelUsage = (result as { modelUsage?: Record<string, { contextWindow?: number }> }).modelUsage;
-    const size = Object.values(modelUsage ?? {}).find((m) => m.contextWindow)?.contextWindow ?? 0;
+    // Qoder reports modelUsage.contextWindow as 0; the catalog's maxInputTokens
+    // plus the result's context_usage_ratio give the real occupancy.
+    const modelUsage = (result as { modelUsage?: Record<string, { contextWindow?: number }> }).modelUsage ?? {};
+    const resolvedModel = Object.keys(modelUsage)[0];
+    const size =
+      catalog.find((m) => m.value === resolvedModel || m.modelId === resolvedModel)?.maxInputTokens ??
+      Object.values(modelUsage).find((m) => m.contextWindow)?.contextWindow ??
+      0;
+    const ratio = usage?.context_usage_ratio;
+    const used = size > 0 && typeof ratio === "number" ? Math.round(ratio * size) : input + cachedRead + cachedWrite;
+    const credits = (result as { total_credits?: number }).total_credits;
     if (size > 0) {
       this.emitter.send(this.sessionId, {
         sessionUpdate: "usage_update",
-        used: input + cachedRead + cachedWrite,
+        used,
         size,
+        ...(typeof credits === "number" && credits > 0 ? { cost: { amount: credits, currency: "credits" } } : {}),
       });
     }
     if (!this.titleSent && query) {

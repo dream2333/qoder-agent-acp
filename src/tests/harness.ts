@@ -134,8 +134,8 @@ export function mockedQuery(params: {
     initializationResult: () =>
       Promise.resolve({
         models: [
-          { value: "model-a", displayName: "Model A", description: "first", isDefault: true },
-          { value: "model-b", displayName: "Model B", description: "second" },
+          { value: "model-a", displayName: "Model A", description: "first", isDefault: true, maxInputTokens: 200000, efforts: ["low", "high"], defaultEffort: "low" },
+          { value: "model-b", displayName: "Model B", description: "second", maxInputTokens: 100000 },
         ],
         permissionMode: "default",
         commands: [],
@@ -260,8 +260,9 @@ export const msg = {
     result: "",
     stop_reason: "end_turn",
     total_cost_usd: 0,
-    usage: {},
-    modelUsage: {},
+    total_credits: 3,
+    usage: { input_tokens: 100, output_tokens: 50, context_usage_ratio: 0.02 },
+    modelUsage: { "model-a": { contextWindow: 0 } },
     permission_denials: [],
   }),
   stream: (uuid: string, event: Record<string, unknown>) => ({

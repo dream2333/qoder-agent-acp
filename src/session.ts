@@ -75,6 +75,8 @@ export class QoderSession {
   private cancelled = false;
   private authExpired = false;
   private mcpToolUseId: string | undefined;
+  private hasStarted = false;
+  private pendingRestart = false;
   private readonly mcpDisposers: Array<() => Promise<void>> = [];
 
   constructor(
@@ -99,7 +101,21 @@ export class QoderSession {
 
   async setConfigOption(params: v2.SetSessionConfigOptionRequest): Promise<v2.SetSessionConfigOptionResponse> {
     const configOptions = await this.config.set(params, this.query);
+    if (params.configId === "effort" && this.query) {
+      // No runtime effort API: the flag applies at launch, so restart the
+      // query on the same conversation once the turn is idle.
+      if (this.turnOpen) this.pendingRestart = true;
+      else await this.restartQuery();
+    }
     return { configOptions };
+  }
+
+  private async restartQuery(): Promise<void> {
+    const old = this.query;
+    this.query = undefined;
+    this.hasStarted = true;
+    await old?.close().catch((error) => log("query close for restart failed", error));
+    if (!this.turnOpen) this.ensureQuery();
   }
 
   prompt(params: v2.PromptRequest, _signal?: AbortSignal): Promise<v2.PromptResponse> {
@@ -170,9 +186,12 @@ export class QoderSession {
       auth: qodercliAuth(),
       transport: ProcessTransport.default,
       cwd: this.cwd,
-      ...(this.resumeId ? { resume: this.resumeId } : { sessionId: this.sessionId }),
+      ...(this.resumeId || this.hasStarted
+        ? { resume: this.resumeId ?? this.sessionId }
+        : { sessionId: this.sessionId }),
       permissionMode,
       includePartialMessages: true,
+      ...(this.config.currentEffort() ? { extraArgs: { "reasoning-effort": this.config.currentEffort()! } } : {}),
       canUseTool: makeCanUseTool({
         rootSessionId: this.sessionId,
         cwd: this.cwd,
@@ -211,7 +230,8 @@ export class QoderSession {
     }
     const cliPath = resolveCliPath();
     if (cliPath) options.pathToQoderCLIExecutable = cliPath;
-    log("starting query", this.sessionId, "cli:", cliPath ?? "(default)", "mode:", permissionMode, "mcp:", Object.keys(options.mcpServers ?? {}));
+    log("starting query", this.sessionId, "cli:", cliPath ?? "(default)", "mode:", permissionMode, "effort:", this.config.currentEffort() ?? "(default)", "mcp:", Object.keys(options.mcpServers ?? {}));
+    this.hasStarted = true;
     this.query = query({ prompt: this.input, options });
     this.subagents.cancelTask = (taskId) => {
       void this.query?.stopTask(taskId).catch((error) => log("stopTask failed", error));
@@ -303,7 +323,7 @@ export class QoderSession {
         break;
       }
       case "result": {
-        this.reports.turnEnded(message, this.query);
+        this.reports.turnEnded(message, this.query, this.config.modelCatalog());
         const usage = this.reports.idleUsage(message);
         if (this.cancelled) {
           this.closeTurn({ state: "idle", stopReason: "cancelled" });
@@ -379,6 +399,10 @@ export class QoderSession {
       this.subagents.cancelUnfinished();
     }
     this.emitter.send(this.sessionId, { sessionUpdate: "state_update", ...state });
+    if (this.pendingRestart) {
+      this.pendingRestart = false;
+      void this.restartQuery();
+    }
     this.startNextPrompt();
   }
 }

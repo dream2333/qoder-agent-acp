@@ -14,6 +14,7 @@ export class SessionConfig {
   private models: ModelInfo[] = [];
   private currentModel: string | undefined;
   private mode: PermissionMode = "default";
+  private effort: string | undefined;
 
   constructor(private readonly onChange: (options: v2.SessionConfigOption[]) => void) {}
 
@@ -48,6 +49,18 @@ export class SessionConfig {
         })),
       });
     }
+    const model = this.models.find((m) => m.value === this.currentModel);
+    const efforts = model?.efforts ?? [];
+    if (efforts.length > 0) {
+      options.push({
+        configId: "effort",
+        name: "Reasoning effort",
+        category: "thought_level",
+        type: "select",
+        currentValue: this.effort ?? model?.defaultEffort ?? efforts[0],
+        options: efforts.map((e) => ({ value: e, name: e })),
+      });
+    }
     options.push({
       configId: "mode",
       name: "Permission mode",
@@ -57,6 +70,14 @@ export class SessionConfig {
       options: MODES.map((m) => ({ value: m.value, name: m.name, description: m.description })),
     });
     return options;
+  }
+
+  currentEffort(): string | undefined {
+    return this.effort;
+  }
+
+  modelCatalog(): ModelInfo[] {
+    return this.models;
   }
 
   async set(params: v2.SetSessionConfigOptionRequest, query: Query | undefined): Promise<v2.SessionConfigOption[]> {
@@ -70,6 +91,12 @@ export class SessionConfig {
       }
       await query?.setModel(value);
       this.currentModel = value;
+    } else if (params.configId === "effort") {
+      const model = this.models.find((m) => m.value === this.currentModel);
+      if (!(model?.efforts ?? []).includes(value)) {
+        throw RequestError.invalidParams(`Unknown effort for ${this.currentModel}: ${value}`);
+      }
+      this.effort = value;
     } else if (params.configId === "mode") {
       const mode = MODES.find((m) => m.value === value);
       if (!mode) throw RequestError.invalidParams(`Unknown mode: ${value}`);

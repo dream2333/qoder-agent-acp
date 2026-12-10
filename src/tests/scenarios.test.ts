@@ -431,6 +431,43 @@ describe("acp scenarios", () => {
     await snapshot("subagent-requires-action", output);
   });
 
+  it("context-usage", async () => {
+    const output = await runScenario({
+      script: async (ctx) => {
+        ctx.emit(msg.assistantText("a1", "ok"));
+        ctx.emit(msg.result());
+      },
+    });
+    const lines = output.trim().split("\n").map((l) => JSON.parse(l));
+    const usage = lines.find((e) => e.params?.update?.sessionUpdate === "usage_update");
+    expect(usage.params.update).toMatchObject({ used: 4000, size: 200000, cost: { amount: 3, currency: "credits" } });
+    await snapshot("context-usage", output);
+  });
+
+  it("effort-switch", async () => {
+    const output = await runScenario({
+      script: async (ctx) => {
+        if ((ctx.options.extraArgs as Record<string, string> | undefined)?.["reasoning-effort"] === "high") {
+          ctx.emit(msg.assistantText("a1", "with effort"));
+          ctx.emit(msg.result());
+        }
+      },
+      afterPrompt: async (ctx, sessionId) => {
+        const response = await ctx.request(v2.methods.agent.session.setConfigOption, {
+          sessionId,
+          configId: "effort",
+          type: "id",
+          value: "high",
+        });
+        expect(response.configOptions.find((o: { configId: string }) => o.configId === "effort")).toMatchObject({
+          currentValue: "high",
+        });
+      },
+    });
+    expect(output).toContain("with effort");
+    await snapshot("effort-switch", output);
+  });
+
   it("subagent-cancel", async () => {
     let childSessionId = "";
     let cancelSent: (() => void) | undefined;
