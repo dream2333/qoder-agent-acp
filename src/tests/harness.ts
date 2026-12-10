@@ -37,6 +37,11 @@ export function setScript(script: Script | undefined): void {
   currentScript = script;
 }
 
+let titleGenerator: ((description: string) => Promise<string>) | undefined;
+export function setTitleGenerator(generator?: typeof titleGenerator): void {
+  titleGenerator = generator;
+}
+
 /** The vi.mock replacement for the SDK's query(). */
 export function mockedQuery(params: {
   prompt: AsyncIterable<Record<string, unknown>>;
@@ -179,7 +184,7 @@ export function mockedQuery(params: {
       account.deletes.push(target);
       return Promise.resolve();
     },
-    generateSessionTitle: (_description: string) => Promise.resolve("Fixture title"),
+    generateSessionTitle: (description: string) => titleGenerator?.(description) ?? Promise.resolve("Fixture title"),
   }) as ReturnType<typeof mockedQuery>;
 }
 

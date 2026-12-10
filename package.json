@@ -45,5 +45,6 @@
   },
   "bugs": {
     "url": "https://github.com/dream2333/qoder-agent-acp/issues"
-  }
+  },
+  "license": "MIT"
 }

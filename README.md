@@ -66,3 +66,7 @@ npm run smoke:resume -- <session-id> <original-workspace>
 | `src/tests/`, `scripts/`                                   | Credential-free regression tests and manual ACP smoke scripts    |
 
 Inspired by [Claude Agent ACP](https://github.com/agentclientprotocol/claude-agent-acp). This project is independent of Qoder and T3 Code.
+
+## License
+
+[MIT](LICENSE).

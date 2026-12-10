@@ -7,6 +7,7 @@ import { log } from "./log.js";
 export class SessionReports {
   private titleSent = false;
   private titleSource = "";
+  private closed = false;
 
   constructor(
     private readonly sessionId: string,
@@ -15,6 +16,10 @@ export class SessionReports {
 
   promptStarted(text: string): void {
     if (!this.titleSource) this.titleSource = text;
+  }
+
+  close(): void {
+    this.closed = true;
   }
 
   commands(commands: SlashCommand[]): void {
@@ -54,16 +59,19 @@ export class SessionReports {
         ...(typeof credits === "number" && credits > 0 ? { cost: { amount: credits, currency: "credits" } } : {}),
       });
     }
-    if (!this.titleSent && query) {
+    if (!this.closed && !this.titleSent && query) {
       this.titleSent = true;
       void query
         .generateSessionTitle(this.titleSource || "Session")
         .then((title) => {
-          if (typeof title === "string" && title.length > 0) {
+          if (!this.closed && typeof title === "string" && title.length > 0) {
             this.emitter.send(this.sessionId, { sessionUpdate: "session_info_update", title });
           }
         })
-        .catch((error) => log("title generation failed", error));
+        .catch((error) => {
+          // The SDK rejects pending title requests when the session closes its transport.
+          if (!this.closed) log("title generation failed", error);
+        });
     }
   }
 

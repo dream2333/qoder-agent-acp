@@ -2,7 +2,7 @@ import type * as v2 from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { AnnouncedChildren } from "../child-guard.js";
 import { QoderSession } from "../session.js";
-import { msg, setScript } from "./harness.js";
+import { msg, setScript, setTitleGenerator } from "./harness.js";
 
 vi.mock("@qoder-ai/qoder-agent-sdk", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@qoder-ai/qoder-agent-sdk")>()),
@@ -42,10 +42,50 @@ afterEach(async () => {
   session = undefined;
   updates.length = 0;
   setScript(undefined);
+  setTitleGenerator();
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
 });
 
 describe("session lifecycle", () => {
+  it.each(["resolved", "rejected"])("ignores a title request that %s after close", async (outcome) => {
+    const current = open();
+    const title = Promise.withResolvers<string>();
+    const generate = vi.fn(() => title.promise);
+    const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+    setTitleGenerator(generate);
+    setScript(async (ctx) => {
+      await ctx.promptReceived(1);
+      ctx.emit(msg.result());
+    });
+
+    await current.prompt(prompt("first"));
+    await vi.waitFor(() => expect(generate).toHaveBeenCalledWith("first"));
+    await current.dispose();
+    if (outcome === "resolved") title.resolve("Late title");
+    else title.reject(new Error("Transport closed"));
+    await title.promise.catch(() => {});
+
+    expect(updates.some((update) => update.sessionUpdate === "session_info_update")).toBe(false);
+    expect(stderr.mock.calls.some(([, message]) => message === "title generation failed")).toBe(false);
+  });
+
+  it("logs a title failure while the session is open", async () => {
+    const current = open();
+    const titleError = new Error("Transport closed");
+    const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+    setTitleGenerator(() => Promise.reject(titleError));
+    setScript(async (ctx) => {
+      await ctx.promptReceived(1);
+      ctx.emit(msg.result());
+    });
+
+    await current.prompt(prompt("first"));
+    await vi.waitFor(() =>
+      expect(stderr).toHaveBeenCalledWith("[qoder-agent-acp]", "title generation failed", titleError),
+    );
+  });
+
   it("rejects queued prompts on close and never emits another running state", async () => {
     const current = open();
     const finish = gate();

@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import * as v2 from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import { RequestError } from "@agentclientprotocol/sdk/experimental/v2";
-import { McpOverAcpCaller } from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import { deleteSession, forkSession, getSessionInfo, listSessions, renameSession } from "@qoder-ai/qoder-agent-sdk";
 import { AccountPlane } from "./account.js";
 import { qoderAuthMethods } from "./auth.js";
@@ -14,7 +13,7 @@ import { log } from "./log.js";
 
 export function qoderAgentApp(): v2.AgentApp {
   let agent!: QoderAgent;
-  const caller = new McpOverAcpCaller({ clientInfo: { name: "qoder-agent-acp", version: "0.1.0" } });
+  const caller = new v2.McpOverAcpCaller({ clientInfo: { name: "qoder-agent-acp", version: "0.1.0" } });
   return (
     v2
       .agent({ name: "qoder-agent-acp" })
@@ -35,13 +34,13 @@ export function qoderAgentApp(): v2.AgentApp {
       .onRequest(v2.methods.agent.toolCall.cancel, ({ params }) => agent.cancelToolCall(params))
       .onRequest(v2.methods.agent.session.status, ({ params }) => agent.sessionStatus(params))
       .onRequest(v2.methods.agent.session.options, ({ params }) => agent.sessionOptions(params))
-      .onRequest(v2.methods.agent.auth.login, ({ params }) => agent.accountLogin(params))
-      .onRequest(v2.methods.agent.auth.logout, () => agent.accountLogout())
-      .onRequest(v2.methods.agent.auth.status, () => agent.accountStatus())
-      .onRequest(v2.methods.agent.quota.status, () => agent.quotaStatus())
-      .onRequest(v2.methods.agent.providers.list, () => agent.providersList())
-      .onRequest(v2.methods.agent.providers.set, ({ params }) => agent.providersSet(params))
-      .onRequest(v2.methods.agent.providers.disable, ({ params }) => agent.providersDisable(params))
+      .onRequest(v2.methods.agent.auth.login, ({ params }) => agent.account.login(params))
+      .onRequest(v2.methods.agent.auth.logout, () => agent.account.logout())
+      .onRequest(v2.methods.agent.auth.status, () => agent.account.authStatus())
+      .onRequest(v2.methods.agent.quota.status, () => agent.account.quotaStatus())
+      .onRequest(v2.methods.agent.providers.list, () => agent.account.providersList())
+      .onRequest(v2.methods.agent.providers.set, ({ params }) => agent.account.providersSet(params))
+      .onRequest(v2.methods.agent.providers.disable, ({ params }) => agent.account.providersDisable(params))
       // T3 may send the v1 method name on a v2 connection; serve the same replay.
       .onRequest("*", (ctx) => {
         const { method, params } = ctx as unknown as { method: string; params: unknown };
@@ -68,33 +67,34 @@ class QoderAgent implements Emitter {
   private readonly sessions = new Map<string, QoderSession>();
   private readonly resuming = new Map<string, Promise<v2.ResumeSessionResponse>>();
   private readonly children = new AnnouncedChildren();
-  private readonly sessionDirs = new Map<string, string[]>();
-  private readonly account: AccountPlane;
+  readonly account: AccountPlane;
 
   constructor(
     private readonly ctx: v2.AgentContext,
-    private readonly caller: McpOverAcpCaller,
+    private readonly caller: v2.McpOverAcpCaller,
   ) {
-    this.account = new AccountPlane(
-      () => {
-        for (const session of this.sessions.values()) {
-          const query = session.activeQuery();
-          if (query) return query;
-        }
-        return undefined;
-      },
-      (method, params) => {
-        void this.ctx.notify(method as never, params as never).catch((error) => log("notify failed", method, error));
-      },
-    );
+    this.account = new AccountPlane(() => {
+      for (const session of this.sessions.values()) {
+        const query = session.activeQuery();
+        if (query) return query;
+      }
+      return undefined;
+    }, this.ctx);
   }
 
-  private extras(params: { systemPrompt?: v2.SystemPrompt | null }) {
-    return {
+  private createSession(
+    sessionId: string,
+    params: Pick<v2.NewSessionRequest, "cwd" | "mcpServers" | "additionalDirectories" | "systemPrompt">,
+    resumeId?: string,
+  ): QoderSession {
+    return new QoderSession(sessionId, params.cwd, this, this.children, {
+      resumeId,
+      bridge: { mcpServers: params.mcpServers, ctx: this.ctx, caller: this.caller },
+      additionalDirectories: params.additionalDirectories,
       systemPromptAppend: systemPromptAppend(params),
       onTurnEnd: () => void this.account.quotaRefresh(),
       onAuthExpired: () => this.account.authExpired(),
-    };
+    });
   }
 
   send(sessionId: string, update: v2.SessionUpdate): void {
@@ -142,24 +142,7 @@ class QoderAgent implements Emitter {
 
   newSession(params: v2.NewSessionRequest): v2.NewSessionResponse {
     const sessionId = randomUUID();
-    this.sessions.set(
-      sessionId,
-      new QoderSession(
-        sessionId,
-        params.cwd,
-        this,
-        this.children,
-        undefined,
-        {
-          mcpServers: params.mcpServers,
-          ctx: this.ctx,
-          caller: this.caller,
-        },
-        params.additionalDirectories,
-        this.extras(params),
-      ),
-    );
-    if (params.additionalDirectories?.length) this.sessionDirs.set(sessionId, [...params.additionalDirectories]);
+    this.sessions.set(sessionId, this.createSession(sessionId, params));
     log("session/new", sessionId, params.cwd, "mcp server count:", params.mcpServers?.length ?? 0);
     return { sessionId };
   }
@@ -187,21 +170,7 @@ class QoderAgent implements Emitter {
     try {
       const info = await getSessionInfo(params.sessionId, { dir: params.cwd });
       if (!info) throw RequestError.invalidParams(`Session not found: ${params.sessionId}`);
-      const session = new QoderSession(
-        params.sessionId,
-        params.cwd,
-        this,
-        this.children,
-        params.sessionId,
-        {
-          mcpServers: params.mcpServers,
-          ctx: this.ctx,
-          caller: this.caller,
-        },
-        params.additionalDirectories,
-        this.extras(params),
-      );
-      await this.openWithReplay(session, params.additionalDirectories);
+      await this.openWithReplay(this.createSession(params.sessionId, params, params.sessionId));
       log("session resumed", params.sessionId);
       return {};
     } catch (error) {
@@ -210,7 +179,7 @@ class QoderAgent implements Emitter {
     }
   }
 
-  private async openWithReplay(session: QoderSession, additionalDirectories?: string[]): Promise<void> {
+  private async openWithReplay(session: QoderSession): Promise<void> {
     const children: string[] = [];
     const updates: Array<{ sessionId: string; update: v2.SessionUpdate }> = [];
     await replaySession({
@@ -220,7 +189,6 @@ class QoderAgent implements Emitter {
       children: { add: (sessionId) => children.push(sessionId) },
     });
     this.sessions.set(session.sessionId, session);
-    if (additionalDirectories?.length) this.sessionDirs.set(session.sessionId, [...additionalDirectories]);
     for (const child of children) this.children.add(child, session.sessionId);
     for (const { sessionId, update } of updates) this.send(sessionId, update);
   }
@@ -228,34 +196,12 @@ class QoderAgent implements Emitter {
   async forkSession(params: v2.ForkSessionRequest): Promise<v2.ForkSessionResponse> {
     restrictedChild(this.children, params.sessionId);
     const result = await forkSession(params.sessionId, { dir: params.cwd });
-    const session = new QoderSession(
-      result.sessionId,
-      params.cwd,
-      this,
-      this.children,
-      result.sessionId,
-      {
-        mcpServers: params.mcpServers,
-        ctx: this.ctx,
-        caller: this.caller,
-      },
-      params.additionalDirectories,
-      this.extras(params),
-    );
-    await this.openWithReplay(session, params.additionalDirectories);
+    await this.openWithReplay(this.createSession(result.sessionId, params, result.sessionId));
     return { sessionId: result.sessionId };
   }
 
   async deleteSession(params: v2.DeleteSessionRequest): Promise<Record<string, never>> {
-    restrictedChild(this.children, params.sessionId);
-    await this.resuming.get(params.sessionId)?.catch(() => {});
-    const session = this.sessions.get(params.sessionId);
-    if (session) {
-      this.sessions.delete(params.sessionId);
-      this.sessionDirs.delete(params.sessionId);
-      this.children.rootClosed(params.sessionId);
-      await session.dispose();
-    }
+    await this.disposeSession(params.sessionId);
     const info = await getSessionInfo(params.sessionId);
     await deleteSession(params.sessionId, info?.cwd ? { dir: info.cwd } : undefined);
     return {};
@@ -271,15 +217,16 @@ class QoderAgent implements Emitter {
     });
     const page = infos.slice(0, limit);
     return {
-      sessions: page.map((info) => ({
-        sessionId: info.sessionId,
-        cwd: info.cwd ?? params.cwd ?? "",
-        title: info.customTitle ?? info.summary ?? null,
-        updatedAt: new Date(info.lastModified).toISOString(),
-        ...(this.sessionDirs.has(info.sessionId)
-          ? { additionalDirectories: this.sessionDirs.get(info.sessionId) }
-          : {}),
-      })),
+      sessions: page.map((info) => {
+        const additionalDirectories = this.sessions.get(info.sessionId)?.additionalDirectories;
+        return {
+          sessionId: info.sessionId,
+          cwd: info.cwd ?? params.cwd ?? "",
+          title: info.customTitle ?? info.summary ?? null,
+          updatedAt: new Date(info.lastModified).toISOString(),
+          ...(additionalDirectories?.length ? { additionalDirectories } : {}),
+        };
+      }),
       ...(infos.length > limit ? { nextCursor: String(offset + limit) } : {}),
     };
   }
@@ -308,45 +255,19 @@ class QoderAgent implements Emitter {
     return { configOptions: new SessionConfig(() => {}).options() };
   }
 
-  accountLogin(params: v2.LoginAuthRequest): v2.LoginAuthResponse {
-    return this.account.login(params);
-  }
-
-  accountLogout(): v2.LogoutAuthResponse {
-    return this.account.logout();
-  }
-
-  accountStatus(): Promise<v2.AuthStatusResponse> {
-    return this.account.authStatus();
-  }
-
-  quotaStatus(): Promise<v2.QuotaStatusResponse> {
-    return this.account.quotaStatus();
-  }
-
-  providersList(): Promise<v2.ListProvidersResponse> {
-    return this.account.providersList();
-  }
-
-  providersSet(params: v2.SetProviderRequest): Promise<v2.SetProviderResponse> {
-    return this.account.providersSet(params);
-  }
-
-  providersDisable(params: v2.DisableProviderRequest): Promise<v2.DisableProviderResponse> {
-    return this.account.providersDisable(params);
-  }
-
   async closeSession(params: { sessionId: string }): Promise<Record<string, never>> {
-    restrictedChild(this.children, params.sessionId);
-    await this.resuming.get(params.sessionId)?.catch(() => {});
-    const session = this.sessions.get(params.sessionId);
-    if (session) {
-      this.sessions.delete(params.sessionId);
-      this.sessionDirs.delete(params.sessionId);
-      this.children.rootClosed(params.sessionId);
-      await session.dispose();
-    }
+    await this.disposeSession(params.sessionId);
     return {};
+  }
+
+  private async disposeSession(sessionId: string): Promise<void> {
+    restrictedChild(this.children, sessionId);
+    await this.resuming.get(sessionId)?.catch(() => {});
+    const session = this.sessions.get(sessionId);
+    if (!session) return;
+    this.sessions.delete(sessionId);
+    this.children.rootClosed(sessionId);
+    await session.dispose();
   }
 
   cancel(sessionId: string): void {

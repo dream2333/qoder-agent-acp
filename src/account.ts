@@ -1,4 +1,4 @@
-import type * as v2 from "@agentclientprotocol/sdk/experimental/v2/unstable";
+import * as v2 from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import { RequestError } from "@agentclientprotocol/sdk/experimental/v2";
 import {
   qodercliAuth,
@@ -102,7 +102,7 @@ export class AccountPlane {
 
   constructor(
     private readonly liveQuery: () => Query | undefined,
-    private readonly notify: (method: string, params: Record<string, unknown>) => void,
+    private readonly client: Pick<v2.AgentContext, "notify">,
   ) {}
 
   private plane(): AccountQueryPlane | Promise<AccountQueryPlane> {
@@ -154,7 +154,9 @@ export class AccountPlane {
   }
 
   authExpired(): void {
-    this.notify("auth/status_update", { state: "unauthenticated" });
+    void this.client
+      .notify(v2.methods.client.auth.statusUpdate, { state: "unauthenticated" })
+      .catch((error) => log("auth status update failed", error));
   }
 
   async quotaStatus(): Promise<v2.QuotaStatusResponse> {
@@ -178,7 +180,9 @@ export class AccountPlane {
       if (snapshot !== this.lastQuota) {
         const firstObservation = this.lastQuota === undefined;
         this.lastQuota = snapshot;
-        if (!firstObservation || pools.length > 0) this.notify("quota/status_update", { pools });
+        if (!firstObservation || pools.length > 0) {
+          await this.client.notify(v2.methods.client.quota.statusUpdate, { pools });
+        }
       }
     } catch (error) {
       log("quota refresh failed", error);

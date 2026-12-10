@@ -41,6 +41,15 @@ function resolveCliPath(): string | undefined {
   return undefined;
 }
 
+interface SessionOptions {
+  resumeId?: string;
+  bridge?: Pick<McpBridgeDeps, "ctx" | "caller"> & { mcpServers?: v2.McpServer[] };
+  additionalDirectories?: string[];
+  systemPromptAppend?: string;
+  onTurnEnd?: () => void;
+  onAuthExpired?: () => void;
+}
+
 type SDKContentBlock = { type: string; [key: string]: unknown };
 
 interface ActiveQuery {
@@ -95,7 +104,6 @@ export class QoderSession {
   private active: ActiveQuery | undefined;
   private stopping: Promise<void> | undefined;
   private disposed = false;
-  private turnOpen = false;
   private cancelled = false;
   private authExpired = false;
   private mcpToolUseId: string | undefined;
@@ -108,24 +116,16 @@ export class QoderSession {
   >();
   private readonly mcpDisposers: Array<() => Promise<void>> = [];
 
+  readonly additionalDirectories: string[] | undefined;
+
   constructor(
     readonly sessionId: string,
     readonly cwd: string,
     private readonly emitter: Emitter,
     children: AnnouncedChildren,
-    private readonly resumeId?: string,
-    private readonly bridge?: {
-      mcpServers?: v2.McpServer[];
-      ctx: McpBridgeDeps["ctx"];
-      caller: McpBridgeDeps["caller"];
-    },
-    private readonly additionalDirectories?: string[],
-    private readonly extras?: {
-      systemPromptAppend?: string;
-      onTurnEnd?: () => void;
-      onAuthExpired?: () => void;
-    },
+    private readonly settings: SessionOptions = {},
   ) {
+    this.additionalDirectories = settings.additionalDirectories?.slice();
     this.subagents = new Subagents(sessionId, emitter, children);
     this.plans = new PlanTracker(sessionId, emitter);
     this.reports = new SessionReports(sessionId, emitter);
@@ -152,7 +152,7 @@ export class QoderSession {
     if (params.configId === "effort" && this.active) {
       // No runtime effort API: the flag applies at launch, so restart the
       // query on the same conversation once the turn is idle.
-      if (this.turnOpen) this.pendingRestart = true;
+      if (this.lastState.state === "running") this.pendingRestart = true;
       else await this.stopQuery();
     }
     return { configOptions };
@@ -180,16 +180,15 @@ export class QoderSession {
       const recorded = this.promptKeys.get(key);
       if (recorded) return recorded;
     }
-    const response = new Promise<v2.PromptResponse>((resolve, reject) => {
-      this.queue.push({ params, resolve, reject });
-    });
-    if (key) this.promptKeys.set(key, response);
+    const { promise, resolve, reject } = Promise.withResolvers<v2.PromptResponse>();
+    this.queue.push({ params, resolve, reject });
+    if (key) this.promptKeys.set(key, promise);
     this.startNextPrompt();
-    return response;
+    return promise;
   }
 
   private startNextPrompt(): void {
-    if (this.disposed || this.stopping || this.turnOpen) return;
+    if (this.disposed || this.stopping || this.lastState.state === "running") return;
     let pending: (typeof this.queue)[number] | undefined;
     while ((pending = this.queue.shift())) {
       try {
@@ -213,7 +212,6 @@ export class QoderSession {
       content: params.prompt,
     });
     const run = this.ensureQuery();
-    this.turnOpen = true;
     this.cancelled = false;
     this.reports.promptStarted(text);
     this.lastState = { state: "running" };
@@ -249,7 +247,7 @@ export class QoderSession {
   async dispose(): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;
-    this.turnOpen = false;
+    this.reports.close();
     this.pendingRestart = false;
     this.promptKeys.clear();
     for (const { reject } of this.queue.splice(0)) {
@@ -267,28 +265,28 @@ export class QoderSession {
     const input = pushable<SDKUserMessage>({ objectMode: true });
     const permissionMode = this.config.permissionMode();
     const model = this.config.modelOverride();
+    const effort = this.config.currentEffort();
+    const { bridge, resumeId, systemPromptAppend } = this.settings;
     const options: Options = {
       auth: qodercliAuth(),
       transport: ProcessTransport.default,
       cwd: this.cwd,
-      ...(this.resumeId || this.hasStarted
-        ? { resume: this.resumeId ?? this.sessionId }
-        : { sessionId: this.sessionId }),
+      ...(resumeId || this.hasStarted ? { resume: resumeId ?? this.sessionId } : { sessionId: this.sessionId }),
       permissionMode,
       ...(model ? { model } : {}),
       includePartialMessages: true,
       includeShellProgress: true,
       ...(this.additionalDirectories?.length ? { additionalDirectories: this.additionalDirectories } : {}),
-      ...(this.extras?.systemPromptAppend
+      ...(systemPromptAppend
         ? {
             systemPrompt: {
               type: "preset" as const,
               preset: "qodercli" as const,
-              append: this.extras.systemPromptAppend,
+              append: systemPromptAppend,
             },
           }
         : {}),
-      ...(this.config.currentEffort() ? { extraArgs: { "reasoning-effort": this.config.currentEffort()! } } : {}),
+      ...(effort ? { extraArgs: { "reasoning-effort": effort } } : {}),
       canUseTool: makeCanUseTool({
         rootSessionId: this.sessionId,
         cwd: this.cwd,
@@ -301,18 +299,18 @@ export class QoderSession {
         if (this.active?.input !== input) return;
         this.authExpired = true;
         log("auth expired", this.sessionId);
-        this.extras?.onAuthExpired?.();
+        this.settings.onAuthExpired?.();
       },
     };
-    if (this.bridge) {
+    if (bridge) {
       const deps: McpBridgeDeps = {
-        ctx: this.bridge.ctx,
-        caller: this.bridge.caller,
+        ctx: bridge.ctx,
+        caller: bridge.caller,
         sessionId: this.sessionId,
         currentToolUseId: () => this.mcpToolUseId,
         disposers: this.mcpDisposers,
       };
-      options.mcpServers = convertMcpServers(this.bridge.mcpServers, deps);
+      options.mcpServers = convertMcpServers(bridge.mcpServers, deps);
       options.hooks = {
         PreToolUse: [
           {
@@ -337,7 +335,7 @@ export class QoderSession {
       "mode:",
       permissionMode,
       "effort:",
-      this.config.currentEffort() ?? "(default)",
+      effort ?? "(default)",
       "mcp:",
       Object.keys(options.mcpServers ?? {}),
     );
@@ -374,7 +372,7 @@ export class QoderSession {
     }
     if (this.active !== run) return;
     void this.stopQuery();
-    if (this.turnOpen) {
+    if (this.lastState.state === "running") {
       this.closeTurn(
         this.cancelled
           ? { state: "idle", stopReason: "cancelled" }
@@ -527,10 +525,11 @@ export class QoderSession {
     for (const raw of content) {
       const block = raw as Record<string, unknown>;
       if (block.type !== "tool_result" || typeof block.tool_use_id !== "string") continue;
-      if (this.planToolIds.has(block.tool_use_id)) {
+      const planTool = this.planToolIds.get(block.tool_use_id);
+      if (planTool) {
         const text = typeof block.content === "string" ? block.content : "";
         try {
-          this.plans.noteToolResult(this.planToolIds.get(block.tool_use_id)!, JSON.parse(text) as unknown);
+          this.plans.noteToolResult(planTool, JSON.parse(text) as unknown);
         } catch {
           // not JSON: nothing to track
         }
@@ -554,13 +553,12 @@ export class QoderSession {
   }
 
   private closeTurn(state: v2.StateUpdate): void {
-    this.turnOpen = false;
     this.lastState = state;
     if (state.state === "idle" && state.stopReason === "cancelled") {
       this.subagents.cancelUnfinished();
     }
     this.emitter.send(this.sessionId, { sessionUpdate: "state_update", ...state });
-    this.extras?.onTurnEnd?.();
+    this.settings.onTurnEnd?.();
     if (this.pendingRestart) {
       this.pendingRestart = false;
       void this.stopQuery();
