@@ -55,6 +55,8 @@ Settings → Providers → ACP Registry → add a **Local command** with
   launch/reply `session_message`, `requires_action`, background children,
   per-child cancel via `Query.stopTask`
 - Streaming text/thinking with duplicate-safe consolidated-block merging
+- Image attachments (base64 payload or URL) forwarded to the CLI as image
+  content blocks; `additionalDirectories` session roots passed to the query
 - Model / permission-mode config options (`session/set_config_option`)
 - Permissions: allow-once / allow-always (persistent rules) / deny, command
   subject for shell, computed diff previews for Edit/Write

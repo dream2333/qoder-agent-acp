@@ -26,6 +26,8 @@ export interface ScriptContext {
   /** Calls the registered onElicitation like the CLI does. */
   elicit(request: Record<string, unknown>): Promise<unknown>;
   stopTaskCalls: string[];
+  /** User messages as they reach the SDK input, in order. */
+  promptMessages: Array<Record<string, unknown>>;
 }
 
 export type Script = (ctx: ScriptContext) => Promise<void>;
@@ -56,9 +58,11 @@ export function mockedQuery(params: {
   const promptWaiters: Array<() => void> = [];
   let promptCount = 0;
   const stopTaskCalls: string[] = [];
+  const promptMessages: Array<Record<string, unknown>> = [];
 
   void (async () => {
-    for await (const _message of params.prompt) {
+    for await (const message of params.prompt) {
+      promptMessages.push(message);
       promptCount++;
       const waiter = promptWaiters.shift();
       if (waiter) waiter();
@@ -97,6 +101,7 @@ export function mockedQuery(params: {
         }
       }),
     stopTaskCalls,
+    promptMessages,
   };
 
   void (async () => {
@@ -285,6 +290,10 @@ export interface RunOptions {
   /** Wait for the root idle of turn n (default 1). */
   turns?: number;
   prompts?: Array<{ text: string; idempotencyKey?: string }>;
+  /** Content blocks for the first prompt, overriding prompts[0].text. */
+  promptBlocks?: Array<Record<string, unknown>>;
+  /** Sent on session/new. */
+  additionalDirectories?: string[];
   /** Observes every session/update as it is recorded. */
   onUpdate?: (params: { sessionId: string; update: Record<string, unknown> }) => void;
   /** Resume this session instead of creating a new one and prompting. */
@@ -339,6 +348,7 @@ export async function runScenario(options: RunOptions): Promise<string> {
     const created = await ctx.request(v2.methods.agent.session.new, {
       cwd: "/tmp/harness",
       mcpServers: [],
+      ...(options.additionalDirectories ? { additionalDirectories: options.additionalDirectories } : {}),
     });
     rootSessionId = created.sessionId;
     if (options.resume) {
@@ -353,7 +363,7 @@ export async function runScenario(options: RunOptions): Promise<string> {
     const prompts = options.prompts ?? [{ text: "test prompt" }];
     const first = ctx.request(v2.methods.agent.session.prompt, {
       sessionId: rootSessionId,
-      prompt: [{ type: "text", text: prompts[0].text }],
+      prompt: (options.promptBlocks ?? [{ type: "text", text: prompts[0].text }]) as v2.ContentBlock[],
       ...(prompts[0].idempotencyKey ? { idempotencyKey: prompts[0].idempotencyKey } : {}),
     });
     await first;

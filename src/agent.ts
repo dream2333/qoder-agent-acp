@@ -109,7 +109,7 @@ class QoderAgent implements Emitter {
         mcpServers: params.mcpServers,
         ctx: this.ctx,
         caller: this.caller,
-      }),
+      }, params.additionalDirectories),
     );
     log("session/new", sessionId, params.cwd, "mcpServers:", JSON.stringify(params.mcpServers ?? []));
     return { sessionId };
@@ -135,7 +135,7 @@ class QoderAgent implements Emitter {
         mcpServers: params.mcpServers,
         ctx: this.ctx,
         caller: this.caller,
-      });
+      }, params.additionalDirectories);
       this.sessions.set(params.sessionId, session);
       await replaySession({
         sessionId: params.sessionId,
@@ -158,7 +158,7 @@ class QoderAgent implements Emitter {
       mcpServers: params.mcpServers,
       ctx: this.ctx,
       caller: this.caller,
-    });
+    }, params.additionalDirectories);
     this.sessions.set(result.sessionId, session);
     await replaySession({
       sessionId: result.sessionId,

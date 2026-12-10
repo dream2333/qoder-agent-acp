@@ -38,6 +38,22 @@ function resolveCliPath(): string | undefined {
   return undefined;
 }
 
+type SDKContentBlock = { type: string; [key: string]: unknown };
+
+function promptImages(blocks: v2.ContentBlock[]): SDKContentBlock[] {
+  const images: SDKContentBlock[] = [];
+  for (const raw of blocks) {
+    const block = raw as Record<string, unknown>;
+    if (block.type !== "image") continue;
+    if (typeof block.data === "string" && block.data.length > 0 && typeof block.mimeType === "string") {
+      images.push({ type: "image", source: { type: "base64", media_type: block.mimeType, data: block.data } });
+    } else if (typeof block.uri === "string" && /^https?:\/\//.test(block.uri)) {
+      images.push({ type: "image", source: { type: "url", url: block.uri } });
+    }
+  }
+  return images;
+}
+
 function promptText(blocks: v2.ContentBlock[]): string {
   const parts: string[] = [];
   for (const raw of blocks) {
@@ -90,6 +106,7 @@ export class QoderSession {
       ctx: McpBridgeDeps["ctx"];
       caller: McpBridgeDeps["caller"];
     },
+    private readonly additionalDirectories?: string[],
   ) {
     this.subagents = new Subagents(sessionId, emitter, children);
     this.plans = new PlanTracker(sessionId, emitter);
@@ -143,12 +160,13 @@ export class QoderSession {
     this.turnOpen = true;
     this.cancelled = false;
     const text = promptText(params.prompt);
+    const content: SDKContentBlock[] = [{ type: "text", text }, ...promptImages(params.prompt)];
     this.reports.promptStarted(text);
     this.ensureQuery();
     this.emitter.send(this.sessionId, { sessionUpdate: "state_update", state: "running" });
     this.input.push({
       type: "user",
-      message: { role: "user", content: [{ type: "text", text }] },
+      message: { role: "user", content },
       parent_tool_use_id: null,
     });
     resolve({ messageId });
@@ -191,6 +209,7 @@ export class QoderSession {
         : { sessionId: this.sessionId }),
       permissionMode,
       includePartialMessages: true,
+      ...(this.additionalDirectories?.length ? { additionalDirectories: this.additionalDirectories } : {}),
       ...(this.config.currentEffort() ? { extraArgs: { "reasoning-effort": this.config.currentEffort()! } } : {}),
       canUseTool: makeCanUseTool({
         rootSessionId: this.sessionId,

@@ -1,0 +1,4 @@
+#!/bin/sh
+# Resolve through symlinks so the entry works from any location.
+self=$(readlink -f "$0" 2>/dev/null || echo "$0")
+exec node "$(dirname "$self")/../dist/index.js" "$@"

@@ -498,4 +498,38 @@ describe("acp scenarios", () => {
     expect(output).toContain('"stopReason":"cancelled"');
     await snapshot("subagent-cancel", output);
   });
+
+  it("image-prompt", async () => {
+    const output = await runScenario({
+      promptBlocks: [
+        { type: "text", text: "what is in this image?" },
+        { type: "image", data: "aGVsbG8=", mimeType: "image/png" },
+        { type: "image", data: "", mimeType: "image/png", uri: "https://example.com/pic.png" },
+      ],
+      script: async (ctx) => {
+        await ctx.promptReceived(1);
+        const message = ctx.promptMessages[0].message as { content: Array<Record<string, unknown>> };
+        expect(message.content).toEqual([
+          { type: "text", text: "what is in this image?" },
+          { type: "image", source: { type: "base64", media_type: "image/png", data: "aGVsbG8=" } },
+          { type: "image", source: { type: "url", url: "https://example.com/pic.png" } },
+        ]);
+        ctx.emit(msg.assistantText("a1", "a picture"));
+        ctx.emit(msg.result());
+      },
+    });
+    await snapshot("image-prompt", output);
+  });
+
+  it("additional-directories", async () => {
+    const output = await runScenario({
+      additionalDirectories: ["/tmp/extra-root"],
+      script: async (ctx) => {
+        expect(ctx.options.additionalDirectories).toEqual(["/tmp/extra-root"]);
+        ctx.emit(msg.assistantText("a1", "ok"));
+        ctx.emit(msg.result());
+      },
+    });
+    await snapshot("additional-directories", output);
+  });
 });
