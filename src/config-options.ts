@@ -9,30 +9,42 @@ const MODES: Array<{ value: PermissionMode; name: string; description: string }>
   { value: "bypassPermissions", name: "Full access", description: "Skip permission checks" },
 ];
 
+type SelectOption = v2.SessionConfigOption & { type: "select"; options: v2.SessionConfigSelectOption[] };
+
 /** The model and mode config options of one session. */
 export class SessionConfig {
-  private models: ModelInfo[] = [];
+  private mode = (process.env.QODER_ACP_PERMISSION_MODE ?? "default") as PermissionMode;
   private currentModel: string | undefined;
   private modelSelected = false;
   private modeSelected = false;
   private effort: string | undefined;
 
-  constructor(
-    private readonly onChange: (options: v2.SessionConfigOption[]) => void,
-    private mode: PermissionMode = "default",
-  ) {}
+  constructor(private models: ModelInfo[] = []) {
+    this.selectModel(undefined, false);
+  }
 
   seed(models: ModelInfo[], currentModel: string | undefined, mode: PermissionMode | undefined): void {
     this.models = models;
     this.selectModel(this.modelOverride(), this.modelSelected, currentModel);
     if (mode && !this.modeSelected) this.mode = mode;
-    this.onChange(this.options());
   }
 
   updateModels(models: ModelInfo[]): void {
     this.models = models;
     this.selectModel(this.currentModel, this.modelSelected);
-    this.onChange(this.options());
+  }
+
+  async applyInitial(entries: v2.InitialSessionConfigOption[]): Promise<void> {
+    const seen = new Set<string>();
+    for (const entry of entries) {
+      if (seen.has(entry.configId)) throw RequestError.invalidParams(`Duplicate config option: ${entry.configId}`);
+      seen.add(entry.configId);
+      if (entry.type !== "id" || typeof entry.value !== "string") continue;
+      const option = this.options().find((option) => option.configId === entry.configId);
+      if (option?.options.some((item) => item.value === entry.value)) {
+        await this.apply(entry.configId, entry.value, undefined);
+      }
+    }
   }
 
   private selectModel(value: string | undefined, explicit: boolean, reportedModel?: string): void {
@@ -47,8 +59,8 @@ export class SessionConfig {
     if (this.effort !== undefined && !model?.efforts?.includes(this.effort)) this.effort = undefined;
   }
 
-  options(): v2.SessionConfigOption[] {
-    const options: v2.SessionConfigOption[] = [];
+  options(): SelectOption[] {
+    const options: SelectOption[] = [];
     const [firstModel] = this.models;
     if (firstModel) {
       options.push({
@@ -111,28 +123,31 @@ export class SessionConfig {
     if (params.type !== "id" || typeof params.value !== "string") {
       throw RequestError.invalidParams(`Unsupported config value type: ${params.type}`);
     }
-    const value = params.value;
-    if (params.configId === "model") {
+    await this.apply(params.configId, params.value, query);
+    return this.options();
+  }
+
+  private async apply(configId: string, value: string, query: Query | undefined): Promise<void> {
+    if (configId === "model") {
       if (!this.models.some((m) => m.value === value)) {
         throw RequestError.invalidParams(`Unknown model: ${value}`);
       }
       await query?.setModel(value);
       this.selectModel(value, true);
-    } else if (params.configId === "effort") {
+    } else if (configId === "effort") {
       const model = this.models.find((m) => m.value === this.currentModel);
       if (!(model?.efforts ?? []).includes(value)) {
         throw RequestError.invalidParams(`Unknown effort for ${this.currentModel}: ${value}`);
       }
       this.effort = value;
-    } else if (params.configId === "mode") {
+    } else if (configId === "mode") {
       const mode = MODES.find((m) => m.value === value);
       if (!mode) throw RequestError.invalidParams(`Unknown mode: ${value}`);
       await query?.setPermissionMode(mode.value);
       this.mode = mode.value;
       this.modeSelected = true;
     } else {
-      throw RequestError.invalidParams(`Unknown config option: ${params.configId}`);
+      throw RequestError.invalidParams(`Unknown config option: ${configId}`);
     }
-    return this.options();
   }
 }

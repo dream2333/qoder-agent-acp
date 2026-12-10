@@ -6,6 +6,11 @@ import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { qoderAgentApp } from "../agent.js";
 import { log } from "../log.js";
 
+vi.mock("@qoder-ai/qoder-agent-sdk", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@qoder-ai/qoder-agent-sdk")>()),
+  startDaemon: (await import("./harness.js")).mockedStartDaemon,
+}));
+
 let cwd: string;
 let file: string;
 

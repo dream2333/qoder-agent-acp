@@ -85,9 +85,11 @@ class QoderAgent implements Emitter {
   private createSession(
     sessionId: string,
     params: Pick<v2.NewSessionRequest, "cwd" | "mcpServers" | "additionalDirectories" | "systemPrompt">,
+    config: SessionConfig,
     resumeId?: string,
   ): QoderSession {
     return new QoderSession(sessionId, params.cwd, this, this.children, {
+      config,
       resumeId,
       bridge: { mcpServers: params.mcpServers, ctx: this.ctx, caller: this.caller },
       additionalDirectories: params.additionalDirectories,
@@ -95,6 +97,12 @@ class QoderAgent implements Emitter {
       onTurnEnd: () => void this.account.quotaRefresh(),
       onAuthExpired: () => this.account.authExpired(),
     });
+  }
+
+  private async setupConfig(entries: v2.InitialSessionConfigOption[] = []): Promise<SessionConfig> {
+    const config = new SessionConfig(await this.account.models());
+    await config.applyInitial(entries);
+    return config;
   }
 
   send(sessionId: string, update: v2.SessionUpdate): void {
@@ -140,11 +148,12 @@ class QoderAgent implements Emitter {
     };
   }
 
-  newSession(params: v2.NewSessionRequest): v2.NewSessionResponse {
+  async newSession(params: v2.NewSessionRequest): Promise<v2.NewSessionResponse> {
     const sessionId = randomUUID();
-    this.sessions.set(sessionId, this.createSession(sessionId, params));
+    const config = await this.setupConfig(params.configOptions ?? []);
+    this.sessions.set(sessionId, this.createSession(sessionId, params, config));
     log("session/new", sessionId, params.cwd, "mcp server count:", params.mcpServers?.length ?? 0);
-    return { sessionId };
+    return { sessionId, configOptions: config.options() };
   }
 
   async prompt(params: v2.PromptRequest, signal?: AbortSignal): Promise<v2.PromptResponse> {
@@ -160,7 +169,8 @@ class QoderAgent implements Emitter {
     restrictedChild(this.children, params.sessionId);
     const pending = this.resuming.get(params.sessionId);
     if (pending) return pending;
-    if (this.sessions.has(params.sessionId)) return {};
+    const session = this.sessions.get(params.sessionId);
+    if (session) return { configOptions: session.configOptions() };
     const resume = this.restoreSession(params).finally(() => this.resuming.delete(params.sessionId));
     this.resuming.set(params.sessionId, resume);
     return resume;
@@ -170,9 +180,10 @@ class QoderAgent implements Emitter {
     try {
       const info = await getSessionInfo(params.sessionId, { dir: params.cwd });
       if (!info) throw RequestError.invalidParams(`Session not found: ${params.sessionId}`);
-      await this.openWithReplay(this.createSession(params.sessionId, params, params.sessionId));
+      const config = await this.setupConfig(params.configOptions ?? []);
+      await this.openWithReplay(this.createSession(params.sessionId, params, config, params.sessionId));
       log("session resumed", params.sessionId);
-      return {};
+      return { configOptions: config.options() };
     } catch (error) {
       log("resume failed", error);
       throw error;
@@ -195,14 +206,18 @@ class QoderAgent implements Emitter {
 
   async forkSession(params: v2.ForkSessionRequest): Promise<v2.ForkSessionResponse> {
     restrictedChild(this.children, params.sessionId);
+    const config = await this.setupConfig(params.configOptions ?? []);
     const result = await forkSession(params.sessionId, { dir: params.cwd });
-    await this.openWithReplay(this.createSession(result.sessionId, params, result.sessionId));
-    return { sessionId: result.sessionId };
+    await this.openWithReplay(this.createSession(result.sessionId, params, config, result.sessionId));
+    return { sessionId: result.sessionId, configOptions: config.options() };
   }
 
   async deleteSession(params: v2.DeleteSessionRequest): Promise<Record<string, never>> {
+    const wasOpen = this.sessions.has(params.sessionId);
     await this.disposeSession(params.sessionId);
     const info = await getSessionInfo(params.sessionId);
+    // A session opened for model discovery is only stored after its first prompt.
+    if (wasOpen && !info) return {};
     await deleteSession(params.sessionId, info?.cwd ? { dir: info.cwd } : undefined);
     return {};
   }
@@ -247,12 +262,14 @@ class QoderAgent implements Emitter {
     return { status: "saved" };
   }
 
-  sessionOptions(params: v2.SessionOptionsRequest): v2.SessionOptionsResponse {
-    for (const session of this.sessions.values()) {
-      if (session.cwd === params.cwd) return { configOptions: session.configOptions() };
+  async sessionOptions(params: v2.SessionOptionsRequest): Promise<v2.SessionOptionsResponse> {
+    if (params.sessionId != null) {
+      const session = this.sessions.get(params.sessionId);
+      if (session) return { configOptions: session.configOptions() };
+      const info = await getSessionInfo(params.sessionId, { dir: params.cwd });
+      if (!info) throw RequestError.sessionNotFound(params.sessionId);
     }
-    // No live session for this cwd: only the static permission-mode option is known.
-    return { configOptions: new SessionConfig(() => {}).options() };
+    return { configOptions: (await this.setupConfig()).options() };
   }
 
   async closeSession(params: { sessionId: string }): Promise<Record<string, never>> {

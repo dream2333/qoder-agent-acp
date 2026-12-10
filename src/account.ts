@@ -5,10 +5,13 @@ import {
   startDaemon,
   type AccountInfo,
   type ByokConfigInfo,
+  type Daemon,
+  type ModelInfo,
   type Query,
   type UsageInfo,
   type UsageQuotaBucket,
 } from "@qoder-ai/qoder-agent-sdk";
+import { resolveCliPath } from "./cli-path.js";
 import { log } from "./log.js";
 
 /** The account-level query surface shared by Query and Daemon. */
@@ -97,7 +100,8 @@ function byokProtocol(apiType: string): "openai" | "openai-responses" | "anthrop
 
 /** Connection-level auth, quota and BYOK provider methods. */
 export class AccountPlane {
-  private daemon: Promise<AccountQueryPlane> | undefined;
+  private daemon: Promise<Daemon> | undefined;
+  private modelRequest: Promise<ModelInfo[]> | undefined;
   private lastQuota: string | undefined;
 
   constructor(
@@ -106,14 +110,30 @@ export class AccountPlane {
   ) {}
 
   private plane(): AccountQueryPlane | Promise<AccountQueryPlane> {
-    const query = this.liveQuery();
-    if (query) return query;
-    // No live session: account queries go through the shared daemon.
-    this.daemon ??= startDaemon({ auth: qodercliAuth() as never }).catch((error) => {
-      this.daemon = undefined;
-      throw error;
-    });
+    return this.liveQuery() ?? this.accountDaemon();
+  }
+
+  private accountDaemon(): Promise<Daemon> {
+    this.daemon ??= startDaemon({ auth: qodercliAuth() as never, pathToQoderCLIExecutable: resolveCliPath() }).catch(
+      (error) => {
+        this.daemon = undefined;
+        throw error;
+      },
+    );
     return this.daemon;
+  }
+
+  models(): Promise<ModelInfo[]> {
+    this.modelRequest ??= this.accountDaemon()
+      .then((daemon) => daemon.getModels({ fetchStrategy: "live" }))
+      .catch((error) => {
+        log("model discovery failed", error);
+        return [];
+      })
+      .finally(() => {
+        this.modelRequest = undefined;
+      });
+    return this.modelRequest;
   }
 
   async authStatus(): Promise<v2.AuthStatusResponse> {

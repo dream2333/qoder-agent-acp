@@ -4,6 +4,7 @@
  * outbound notification/request for golden snapshots.
  */
 import * as v2 from "@agentclientprotocol/sdk/experimental/v2/unstable";
+import type { ModelInfo } from "@qoder-ai/qoder-agent-sdk";
 import { pushable } from "it-pushable";
 import { qoderAgentApp } from "../agent.js";
 
@@ -41,6 +42,19 @@ let titleGenerator: ((description: string) => Promise<string>) | undefined;
 export function setTitleGenerator(generator?: typeof titleGenerator): void {
   titleGenerator = generator;
 }
+
+export const models: ModelInfo[] = [
+  {
+    value: "model-a",
+    displayName: "Model A",
+    description: "first",
+    isDefault: true,
+    maxInputTokens: 200000,
+    efforts: ["low", "high"],
+    defaultEffort: "low",
+  },
+  { value: "model-b", displayName: "Model B", description: "second", maxInputTokens: 100000 },
+];
 
 /** The vi.mock replacement for the SDK's query(). */
 export function mockedQuery(params: {
@@ -148,18 +162,7 @@ export function mockedQuery(params: {
     },
     initializationResult: () =>
       Promise.resolve({
-        models: [
-          {
-            value: "model-a",
-            displayName: "Model A",
-            description: "first",
-            isDefault: true,
-            maxInputTokens: 200000,
-            efforts: ["low", "high"],
-            defaultEffort: "low",
-          },
-          { value: "model-b", displayName: "Model B", description: "second", maxInputTokens: 100000 },
-        ],
+        models,
         permissionMode: "default",
         commands: [],
         agents: [],
@@ -204,6 +207,7 @@ export const account = {
 
 export function mockedStartDaemon() {
   return Promise.resolve({
+    getModels: () => Promise.resolve(models),
     accountInfo: () => Promise.resolve(account.info),
     getUsageInfo: () => Promise.resolve(account.usage),
     listByokConfigs: () => Promise.resolve(account.configs),

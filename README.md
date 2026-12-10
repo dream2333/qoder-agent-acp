@@ -31,7 +31,7 @@ If an existing registration points to `bin/claude-agent-acp`, you can switch its
 | `QODER_ACP_PERMISSION_MODE` | Initial permission mode. Values are `default`, `acceptEdits`, `auto`, and `bypassPermissions`. The client can change the mode during a session. |
 | `QODER_ACP_DEBUG_LOG`       | Optional diagnostic log. The adapter creates files with mode `0600` and only appends to regular files with no group or other permissions.       |
 
-The model selector reflects the catalog reported by your local CLI. Reasoning effort is available when the selected model advertises effort levels. A listed model can still fail at request time because account entitlements and quota are enforced by Qoder. If a request returns HTTP 403, try a model that works in the local CLI with the same sign-in. The quota view reflects the pools the Qoder SDK exposes.
+The model selector reads the catalog from your local Qoder CLI before the first prompt. Reasoning effort is available when the selected model advertises effort levels. A listed model can still fail at request time because account entitlements and quota are enforced by Qoder. If a request returns HTTP 403, try a model that works in the local CLI with the same sign-in. The quota view reflects the pools the Qoder SDK exposes.
 
 ## ACP support
 

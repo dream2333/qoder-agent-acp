@@ -1,5 +1,5 @@
 import type { ModelInfo } from "@qoder-ai/qoder-agent-sdk";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it } from "vite-plus/test";
 import { SessionConfig } from "../config-options.js";
 
 const basic: ModelInfo = { value: "basic", displayName: "Basic", description: "" };
@@ -12,17 +12,15 @@ const reasoning: ModelInfo = {
 
 describe("SessionConfig", () => {
   it("only offers permission mode when there are no models", () => {
-    const onChange = vi.fn();
-    const config = new SessionConfig(onChange);
+    const config = new SessionConfig();
 
     config.seed([], undefined, "acceptEdits");
 
     expect(config.options()).toMatchObject([{ configId: "mode", currentValue: "acceptEdits" }]);
-    expect(onChange).toHaveBeenCalledWith(config.options());
   });
 
   it("falls back to the first model and its first effort without declared defaults", () => {
-    const config = new SessionConfig(vi.fn());
+    const config = new SessionConfig();
 
     config.seed([reasoning, basic], undefined, undefined);
 
@@ -34,7 +32,7 @@ describe("SessionConfig", () => {
   });
 
   it("offers the declared default effort and removes the option when the model is removed", () => {
-    const config = new SessionConfig(vi.fn());
+    const config = new SessionConfig();
     config.seed([basic, { ...reasoning, isDefault: true, defaultEffort: "high" }], undefined, undefined);
 
     expect(config.options()).toMatchObject([
@@ -50,7 +48,7 @@ describe("SessionConfig", () => {
   });
 
   it("rejects an unsupported effort without changing the selected value", async () => {
-    const config = new SessionConfig(vi.fn());
+    const config = new SessionConfig();
     config.seed([reasoning], undefined, undefined);
     const before = config.options();
 
@@ -61,7 +59,7 @@ describe("SessionConfig", () => {
   });
 
   it("clears an unsupported override when switching models or refreshing the catalog", async () => {
-    const config = new SessionConfig(vi.fn());
+    const config = new SessionConfig();
     const other = { ...reasoning, value: "other", efforts: ["low"] };
     config.seed([reasoning, other], reasoning.value, undefined);
     const set = (configId: string, value: string) =>

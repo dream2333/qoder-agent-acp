@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { execFileSync } from "node:child_process";
 import type * as v2 from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import { RequestError } from "@agentclientprotocol/sdk/experimental/v2";
 import {
@@ -8,7 +7,6 @@ import {
   query,
   type ModelInfo,
   type Options,
-  type PermissionMode,
   type Query,
   type SDKMessage,
   type SDKUserMessage,
@@ -16,6 +14,7 @@ import {
 import { pushable, type Pushable } from "it-pushable";
 import type { AnnouncedChildren } from "./child-guard.js";
 import { AUTH_REQUIRED_CODE, isAuthError } from "./auth.js";
+import { resolveCliPath } from "./cli-path.js";
 import { SessionConfig } from "./config-options.js";
 import { makeOnElicitation } from "./elicitation.js";
 import { convertMcpServers, type McpBridgeDeps } from "./mcp-bridge.js";
@@ -29,20 +28,8 @@ import { Subagents } from "./subagents.js";
 import type { Emitter } from "./emitter.js";
 import { log } from "./log.js";
 
-function resolveCliPath(): string | undefined {
-  if (process.env.QODERCLI_PATH) return process.env.QODERCLI_PATH;
-  for (const name of ["qodercli", "qoder"]) {
-    try {
-      const found = execFileSync("which", [name], { encoding: "utf8" }).trim();
-      if (found) return found;
-    } catch {
-      // not on PATH
-    }
-  }
-  return undefined;
-}
-
 interface SessionOptions {
+  config?: SessionConfig;
   resumeId?: string;
   bridge?: Pick<McpBridgeDeps, "ctx" | "caller"> & { mcpServers?: v2.McpServer[] };
   additionalDirectories?: string[];
@@ -126,10 +113,7 @@ export class QoderSession {
     this.subagents = new Subagents(sessionId, emitter, children);
     this.plans = new PlanTracker(sessionId, emitter);
     this.reports = new SessionReports(sessionId, emitter);
-    this.config = new SessionConfig(
-      (options) => this.emitter.send(this.sessionId, { sessionUpdate: "config_option_update", configOptions: options }),
-      (process.env.QODER_ACP_PERMISSION_MODE ?? "default") as PermissionMode,
-    );
+    this.config = settings.config ?? new SessionConfig();
   }
 
   activeQuery(): Query | undefined {
@@ -142,6 +126,10 @@ export class QoderSession {
 
   configOptions(): v2.SessionConfigOption[] {
     return this.config.options();
+  }
+
+  private publishConfigOptions(): void {
+    this.emitter.send(this.sessionId, { sessionUpdate: "config_option_update", configOptions: this.config.options() });
   }
 
   async setConfigOption(params: v2.SetSessionConfigOptionRequest): Promise<v2.SetSessionConfigOptionResponse> {
@@ -345,7 +333,12 @@ export class QoderSession {
       .then((init) => {
         if (this.active !== run) return;
         this.hasStarted = true;
-        this.config.seed(init.models ?? [], init.models?.find((m) => m.isDefault)?.value, init.permissionMode);
+        this.config.seed(
+          init.models ?? this.config.modelCatalog(),
+          init.models?.find((m) => m.isDefault)?.value,
+          init.permissionMode,
+        );
+        this.publishConfigOptions();
         this.reports.commands(init.commands ?? []);
         void this.syncQueryEffort();
       })
@@ -437,6 +430,7 @@ export class QoderSession {
         else if (message.subtype === "task_notification") this.subagents.handleTaskNotification(message);
         else if (message.subtype === "available_models_update") {
           this.config.updateModels((message as { models?: ModelInfo[] }).models ?? []);
+          this.publishConfigOptions();
           void this.syncQueryEffort();
         } else if (message.subtype === "compact_boundary") {
           this.reports.compaction(message.uuid ?? "compaction");

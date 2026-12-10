@@ -9,6 +9,7 @@ vi.mock("@qoder-ai/qoder-agent-sdk", async (importOriginal) => ({
   getSessionInfo: () => Promise.resolve({ sessionId, cwd: "/tmp" }),
   getSessionMessages: sdk.getSessionMessages,
   listSubagents: () => Promise.resolve([]),
+  startDaemon: (await import("./harness.js")).mockedStartDaemon,
 }));
 
 const sessionId = "resume-test";
@@ -44,7 +45,9 @@ describe("session replay", () => {
     await expect(connection.agent.request(v2.methods.agent.session.status, { sessionId })).resolves.toEqual({
       status: "saved",
     });
-    await expect(resume()).resolves.toEqual({});
+    await expect(resume()).resolves.toMatchObject({
+      configOptions: expect.arrayContaining([expect.objectContaining({ configId: "model", currentValue: "model-a" })]),
+    });
     await vi.waitFor(() => expect(onUpdate).toHaveBeenCalledTimes(1));
     expect(onUpdate).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -68,7 +71,7 @@ describe("session replay", () => {
 
     await expect(resume()).rejects.toThrow();
     expect(onUpdate).not.toHaveBeenCalled();
-    await expect(resume()).resolves.toEqual({});
+    await expect(resume()).resolves.toHaveProperty("configOptions");
     await vi.waitFor(() => expect(onUpdate).toHaveBeenCalledTimes(1));
   });
 
@@ -85,7 +88,9 @@ describe("session replay", () => {
     expect(secondDone).toBe(false);
     release([msg.assistantText("a1", "saved answer")]);
 
-    await expect(Promise.all([one, two])).resolves.toEqual([{}, {}]);
+    const [first, second] = await Promise.all([one, two]);
+    expect(first).toHaveProperty("configOptions");
+    expect(second).toEqual(first);
     await vi.waitFor(() => expect(onUpdate).toHaveBeenCalledTimes(1));
     expect(sdk.getSessionMessages).toHaveBeenCalledTimes(1);
   });

@@ -1,5 +1,6 @@
 import { Writable } from "node:stream";
 import * as v2 from "@agentclientprotocol/sdk/experimental/v2";
+import { shutdownDaemon } from "@qoder-ai/qoder-agent-sdk";
 import { qoderAgentApp } from "./agent.js";
 import { log } from "./log.js";
 
@@ -20,14 +21,23 @@ const output = Writable.toWeb(process.stdout);
 const app = qoderAgentApp();
 const connection = v2.agentProtocolRouter().withV2(app).connect(v2.ndJsonStream(output, input));
 
-const shutdown = () => {
-  process.exit(0);
+let closing = false;
+const shutdown = (exitCode = 0) => {
+  if (closing) return;
+  closing = true;
+  const deadline = setTimeout(() => process.exit(exitCode), 1_500).unref();
+  void shutdownDaemon()
+    .catch((error) => log("SDK daemon shutdown failed", error))
+    .finally(() => {
+      clearTimeout(deadline);
+      process.exit(exitCode);
+    });
 };
-process.on("SIGINT", shutdown);
-process.on("SIGTERM", shutdown);
-process.stdin.on("end", shutdown);
+process.on("SIGINT", () => shutdown());
+process.on("SIGTERM", () => shutdown());
+process.stdin.on("end", () => shutdown());
 
 connection.closed.catch((error) => {
   log("connection closed with error", error);
-  process.exit(1);
+  shutdown(1);
 });

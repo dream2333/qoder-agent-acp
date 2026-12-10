@@ -866,7 +866,11 @@ describe("acp scenarios", () => {
         const status = await ctx.request(v2.methods.agent.session.status, { sessionId });
         expect(status).toMatchObject({ status: "open", state: { state: "idle" } });
         const options = await ctx.request(v2.methods.agent.session.options, { cwd: "/tmp/harness" });
-        expect(options.configOptions).toMatchObject([{ configId: "mode", category: "mode" }]);
+        expect(options.configOptions).toMatchObject([
+          { configId: "model", category: "model", currentValue: "model-a" },
+          { configId: "effort", category: "thought_level", currentValue: "low" },
+          { configId: "mode", category: "mode" },
+        ]);
         await expectError(ctx.request(v2.methods.agent.session.status, { sessionId: "missing" }), /not found/);
         sessionList.infos = [{ sessionId, cwd: "/tmp/harness", lastModified: 1, summary: "fixture" }];
         const list = await ctx.request(v2.methods.agent.session.list, {});
