@@ -8,22 +8,29 @@
     "claude-agent-acp": "bin/claude-agent-acp"
   },
   "scripts": {
-    "build": "tsc",
+    "build": "tsc -p tsconfig.build.json",
+    "verify": "vp check --deny-warnings && vp test",
     "start": "node dist/index.js",
-    "smoke": "node --experimental-strip-types scripts/smoke-client.ts"
+    "smoke": "node scripts/smoke-client.mjs"
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "2.13.2",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@qoder-ai/qoder-agent-sdk": "1.0.61",
     "diff": "^9.0.0",
+    "it-pushable": "^3.2.4",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
-    "typescript": "^5.9.0",
-    "vitest": "^5.1.2"
+    "typescript": "^7.0.2",
+    "vite-plus": "1.10.0"
+  },
+  "overrides": {
+    "vite": "npm:@voidzero-dev/vite-plus-core@8.4.2000",
+    "vitest": "5.1.2"
   },
   "engines": {
-    "node": ">=22"
+    "node": "^22.18.0 || ^24.11.0 || >=26.0.0"
   }
 }

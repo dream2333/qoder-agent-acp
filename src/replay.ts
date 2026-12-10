@@ -1,11 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import {
-  getSessionMessages,
-  getSubagentMessages,
-  listSubagents,
-  type SessionMessage,
-} from "@qoder-ai/qoder-agent-sdk";
+import { getSessionMessages, getSubagentMessages, listSubagents, type SessionMessage } from "@qoder-ai/qoder-agent-sdk";
 import type { SDKAssistantMessage, SDKUserMessage } from "@qoder-ai/qoder-agent-sdk";
 import { mapMessage } from "./sdk-to-acp.js";
 import { log, type Emitter } from "./utils.js";
@@ -47,7 +42,7 @@ function asSdkMessage(message: SessionMessage): SDKAssistantMessage | SDKUserMes
 function lastAssistantText(messages: SessionMessage[]): string {
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i];
-    if (message.type !== "assistant") continue;
+    if (message?.type !== "assistant") continue;
     const content = (message.message as { content?: unknown })?.content;
     if (!Array.isArray(content)) continue;
     const text = content
@@ -69,7 +64,7 @@ function lastAssistantText(messages: SessionMessage[]): string {
 export async function replaySession(deps: {
   sessionId: string;
   cwd: string;
-  emitter: Emitter;
+  emitter: Pick<Emitter, "send">;
   children?: { add(childSessionId: string, rootSessionId: string): void };
 }): Promise<void> {
   const { sessionId, cwd, emitter } = deps;

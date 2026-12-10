@@ -13,6 +13,7 @@ import {
   type SDKMessage,
   type SDKUserMessage,
 } from "@qoder-ai/qoder-agent-sdk";
+import { pushable, type Pushable } from "it-pushable";
 import type { AnnouncedChildren } from "./child-guard.js";
 import { AUTH_REQUIRED_CODE, isAuthError } from "./auth.js";
 import { SessionConfig } from "./config-options.js";
@@ -24,7 +25,7 @@ import { SessionReports } from "./reports.js";
 import { mapMessage } from "./sdk-to-acp.js";
 import { StreamLedger } from "./stream.js";
 import { Subagents } from "./subagents.js";
-import { log, Pushable, type Emitter } from "./utils.js";
+import { log, type Emitter } from "./utils.js";
 
 function resolveCliPath(): string | undefined {
   if (process.env.QODERCLI_PATH) return process.env.QODERCLI_PATH;
@@ -40,6 +41,11 @@ function resolveCliPath(): string | undefined {
 }
 
 type SDKContentBlock = { type: string; [key: string]: unknown };
+
+interface ActiveQuery {
+  query: Query;
+  input: Pushable<SDKUserMessage>;
+}
 
 function promptImages(blocks: v2.ContentBlock[]): SDKContentBlock[] {
   const images: SDKContentBlock[] = [];
@@ -72,7 +78,6 @@ function promptText(blocks: v2.ContentBlock[]): string {
 }
 
 export class QoderSession {
-  private readonly input = new Pushable<SDKUserMessage>();
   private readonly emitted = new Set<string>();
   private readonly subagents: Subagents;
   private readonly ledger = new StreamLedger();
@@ -80,14 +85,15 @@ export class QoderSession {
   private readonly plans: PlanTracker;
   private readonly reports: SessionReports;
   private readonly planToolIds = new Map<string, string>();
-  private readonly promptKeys = new Map<string, string>();
+  private readonly promptKeys = new Map<string, Promise<v2.PromptResponse>>();
   private readonly queue: Array<{
     params: v2.PromptRequest;
     resolve: (response: v2.PromptResponse) => void;
     reject: (error: unknown) => void;
   }> = [];
-  private query: Query | undefined;
-  private pump: Promise<void> | undefined;
+  private active: ActiveQuery | undefined;
+  private stopping: Promise<void> | undefined;
+  private disposed = false;
   private turnOpen = false;
   private cancelled = false;
   private authExpired = false;
@@ -122,13 +128,14 @@ export class QoderSession {
     this.subagents = new Subagents(sessionId, emitter, children);
     this.plans = new PlanTracker(sessionId, emitter);
     this.reports = new SessionReports(sessionId, emitter);
-    this.config = new SessionConfig((options) => {
-      this.emitter.send(this.sessionId, { sessionUpdate: "config_option_update", configOptions: options });
-    });
+    this.config = new SessionConfig(
+      (options) => this.emitter.send(this.sessionId, { sessionUpdate: "config_option_update", configOptions: options }),
+      (process.env.QODER_ACP_PERMISSION_MODE ?? "default") as PermissionMode,
+    );
   }
 
   activeQuery(): Query | undefined {
-    return this.query;
+    return this.active?.query;
   }
 
   currentState(): v2.StateUpdate {
@@ -140,66 +147,88 @@ export class QoderSession {
   }
 
   async setConfigOption(params: v2.SetSessionConfigOptionRequest): Promise<v2.SetSessionConfigOptionResponse> {
-    const configOptions = await this.config.set(params, this.query);
-    if (params.configId === "effort" && this.query) {
+    const configOptions = await this.config.set(params, this.active?.query);
+    if (params.configId === "effort" && this.active) {
       // No runtime effort API: the flag applies at launch, so restart the
       // query on the same conversation once the turn is idle.
       if (this.turnOpen) this.pendingRestart = true;
-      else await this.restartQuery();
+      else await this.stopQuery();
     }
     return { configOptions };
   }
 
-  private async restartQuery(): Promise<void> {
-    const old = this.query;
-    this.query = undefined;
-    this.hasStarted = true;
-    await old?.close().catch((error) => log("query close for restart failed", error));
-    if (!this.turnOpen) this.ensureQuery();
+  private stopQuery(): Promise<void> {
+    const run = this.active;
+    if (!run) return this.stopping ?? Promise.resolve();
+    this.active = undefined;
+    run.input.end();
+    this.stopping = Promise.resolve()
+      .then(() => run.query.close())
+      .catch((error) => log("query close failed", error))
+      .finally(() => {
+        this.stopping = undefined;
+        this.startNextPrompt();
+      });
+    return this.stopping;
   }
 
   prompt(params: v2.PromptRequest, _signal?: AbortSignal): Promise<v2.PromptResponse> {
+    if (this.disposed) return Promise.reject(RequestError.invalidParams("Session is closed"));
     const key = params.idempotencyKey;
     if (key) {
       const recorded = this.promptKeys.get(key);
-      if (recorded) return Promise.resolve({ messageId: recorded });
+      if (recorded) return recorded;
     }
-    return new Promise((resolve, reject) => {
+    const response = new Promise<v2.PromptResponse>((resolve, reject) => {
       this.queue.push({ params, resolve, reject });
-      this.startNextPrompt();
     });
+    if (key) this.promptKeys.set(key, response);
+    this.startNextPrompt();
+    return response;
   }
 
   private startNextPrompt(): void {
-    if (this.turnOpen || this.queue.length === 0) return;
-    const { params, resolve } = this.queue.shift()!;
+    if (this.disposed || this.stopping || this.turnOpen) return;
+    let pending: (typeof this.queue)[number] | undefined;
+    while ((pending = this.queue.shift())) {
+      try {
+        const messageId = this.sendPrompt(pending.params);
+        pending.resolve({ messageId });
+        return;
+      } catch (error) {
+        if (pending.params.idempotencyKey) this.promptKeys.delete(pending.params.idempotencyKey);
+        pending.reject(error);
+      }
+    }
+  }
+
+  private sendPrompt(params: v2.PromptRequest): string {
     const messageId = randomUUID();
-    if (params.idempotencyKey) this.promptKeys.set(params.idempotencyKey, messageId);
+    const text = promptText(params.prompt);
+    const content: SDKContentBlock[] = [{ type: "text", text }, ...promptImages(params.prompt)];
     this.emitter.send(this.sessionId, {
       sessionUpdate: "user_message",
       messageId,
       content: params.prompt,
     });
+    const run = this.ensureQuery();
     this.turnOpen = true;
     this.cancelled = false;
-    const text = promptText(params.prompt);
-    const content: SDKContentBlock[] = [{ type: "text", text }, ...promptImages(params.prompt)];
     this.reports.promptStarted(text);
-    this.ensureQuery();
     this.lastState = { state: "running" };
     this.emitter.send(this.sessionId, { sessionUpdate: "state_update", state: "running" });
-    this.input.push({
+    run.input.push({
       type: "user",
       message: { role: "user", content },
       parent_tool_use_id: null,
     });
-    resolve({ messageId });
+    return messageId;
   }
 
   async cancel(): Promise<void> {
     this.cancelled = true;
     try {
-      await this.query?.interrupt();
+      await this.active?.query.interrupt();
     } catch (error) {
       log("interrupt failed", error);
     }
@@ -217,20 +246,26 @@ export class QoderSession {
   }
 
   async dispose(): Promise<void> {
-    this.input.end();
+    if (this.disposed) return;
+    this.disposed = true;
+    this.turnOpen = false;
+    this.pendingRestart = false;
+    this.promptKeys.clear();
+    for (const { reject } of this.queue.splice(0)) {
+      reject(RequestError.invalidParams("Session is closed"));
+    }
+    const stopping = this.stopQuery();
     for (const disposer of this.mcpDisposers.splice(0)) {
       await disposer().catch(() => {});
     }
-    try {
-      await this.query?.close();
-    } catch (error) {
-      log("query close failed", error);
-    }
+    await stopping;
   }
 
-  private ensureQuery(): void {
-    if (this.query) return;
-    const permissionMode = (process.env.QODER_ACP_PERMISSION_MODE ?? "default") as PermissionMode;
+  private ensureQuery(): ActiveQuery {
+    if (this.active) return this.active;
+    const input = pushable<SDKUserMessage>({ objectMode: true });
+    const permissionMode = this.config.permissionMode();
+    const model = this.config.modelOverride();
     const options: Options = {
       auth: qodercliAuth(),
       transport: ProcessTransport.default,
@@ -239,11 +274,18 @@ export class QoderSession {
         ? { resume: this.resumeId ?? this.sessionId }
         : { sessionId: this.sessionId }),
       permissionMode,
+      ...(model ? { model } : {}),
       includePartialMessages: true,
       includeShellProgress: true,
       ...(this.additionalDirectories?.length ? { additionalDirectories: this.additionalDirectories } : {}),
       ...(this.extras?.systemPromptAppend
-        ? { systemPrompt: { type: "preset" as const, preset: "qodercli" as const, append: this.extras.systemPromptAppend } }
+        ? {
+            systemPrompt: {
+              type: "preset" as const,
+              preset: "qodercli" as const,
+              append: this.extras.systemPromptAppend,
+            },
+          }
         : {}),
       ...(this.config.currentEffort() ? { extraArgs: { "reasoning-effort": this.config.currentEffort()! } } : {}),
       canUseTool: makeCanUseTool({
@@ -255,6 +297,7 @@ export class QoderSession {
       }),
       onElicitation: makeOnElicitation({ sessionId: this.sessionId, channel: this.emitter }),
       onAuthExpired: () => {
+        if (this.active?.input !== input) return;
         this.authExpired = true;
         log("auth expired", this.sessionId);
         this.extras?.onAuthExpired?.();
@@ -285,37 +328,61 @@ export class QoderSession {
     }
     const cliPath = resolveCliPath();
     if (cliPath) options.pathToQoderCLIExecutable = cliPath;
-    log("starting query", this.sessionId, "cli:", cliPath ?? "(default)", "mode:", permissionMode, "effort:", this.config.currentEffort() ?? "(default)", "mcp:", Object.keys(options.mcpServers ?? {}));
-    this.hasStarted = true;
-    this.query = query({ prompt: this.input, options });
+    log(
+      "starting query",
+      this.sessionId,
+      "cli:",
+      cliPath ?? "(default)",
+      "mode:",
+      permissionMode,
+      "effort:",
+      this.config.currentEffort() ?? "(default)",
+      "mcp:",
+      Object.keys(options.mcpServers ?? {}),
+    );
+    const run = { query: query({ prompt: input, options }), input };
+    this.active = run;
+    this.authExpired = false;
     this.subagents.cancelTask = (taskId) => {
-      void this.query?.stopTask(taskId).catch((error) => log("stopTask failed", error));
+      void this.active?.query.stopTask(taskId).catch((error) => log("stopTask failed", error));
     };
-    void this.query
+    void run.query
       .initializationResult()
       .then((init) => {
+        if (this.active !== run) return;
+        this.hasStarted = true;
         this.config.seed(init.models ?? [], init.models?.find((m) => m.isDefault)?.value, init.permissionMode);
         this.reports.commands(init.commands ?? []);
       })
       .catch((error) => log("initializationResult failed", error));
-    this.pump = this.runPump(this.query);
+    void this.runPump(run);
+    return run;
   }
 
-  private async runPump(q: Query): Promise<void> {
+  private async runPump(run: ActiveQuery): Promise<void> {
+    let failure = "Qoder query ended before completing the turn";
     try {
-      for await (const message of q) {
+      for await (const message of run.query) {
+        if (this.active !== run) return;
+        this.hasStarted = true;
         this.handle(message);
       }
-      if (this.turnOpen) this.closeTurn({ state: "idle", stopReason: "end_turn" });
     } catch (error) {
       log("query pump failed", error);
-      if (this.turnOpen) {
-        this.closeTurn({
-          state: "idle",
-          stopReason: "error",
-          error: { code: -32603, message: error instanceof Error ? error.message : String(error) },
-        });
-      }
+      failure = error instanceof Error ? error.message : String(error);
+    }
+    if (this.active !== run) return;
+    void this.stopQuery();
+    if (this.turnOpen) {
+      this.closeTurn(
+        this.cancelled
+          ? { state: "idle", stopReason: "cancelled" }
+          : {
+              state: "idle",
+              stopReason: "error",
+              error: { code: this.authExpired || isAuthError(failure) ? AUTH_REQUIRED_CODE : -32603, message: failure },
+            },
+      );
     }
   }
 
@@ -412,12 +479,12 @@ export class QoderSession {
         } else if (message.subtype === "compact_boundary") {
           this.reports.compaction(message.uuid ?? "compaction");
         } else if (message.subtype === "init") {
-          log("session init", message.session_id, message.model, "mcp_servers:", JSON.stringify((message as { mcp_servers?: unknown }).mcp_servers));
+          log("session init", message.session_id, message.model);
         }
         break;
       }
       case "result": {
-        this.reports.turnEnded(message, this.query, this.config.modelCatalog());
+        this.reports.turnEnded(message, this.active?.query, this.config.modelCatalog());
         const usage = this.reports.idleUsage(message);
         if (this.cancelled) {
           this.closeTurn({ state: "idle", stopReason: "cancelled" });
@@ -427,9 +494,7 @@ export class QoderSession {
           this.closeTurn({ state: "idle", stopReason: "max_turn_requests", ...(usage ? { usage } : {}) });
         } else {
           const text =
-            "errors" in message && message.errors.length > 0
-              ? message.errors.join("; ")
-              : "The agent turn failed";
+            "errors" in message && message.errors.length > 0 ? message.errors.join("; ") : "The agent turn failed";
           const code = this.authExpired || isAuthError(text) ? AUTH_REQUIRED_CODE : -32603;
           this.closeTurn({ state: "idle", stopReason: "error", error: { code, message: text } });
         }
@@ -497,7 +562,7 @@ export class QoderSession {
     this.extras?.onTurnEnd?.();
     if (this.pendingRestart) {
       this.pendingRestart = false;
-      void this.restartQuery();
+      void this.stopQuery();
     }
     this.startNextPrompt();
   }

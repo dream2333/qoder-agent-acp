@@ -3,17 +3,11 @@ import type { ElicitationResult, OnElicitation } from "@qoder-ai/qoder-agent-sdk
 import { log } from "./utils.js";
 
 export interface ElicitationChannel {
-  requestElicitation(
-    params: v2.CreateElicitationRequest,
-    signal?: AbortSignal,
-  ): Promise<v2.CreateElicitationResponse>;
+  requestElicitation(params: v2.CreateElicitationRequest, signal?: AbortSignal): Promise<v2.CreateElicitationResponse>;
 }
 
 /** Qoder CLI form elicitations (AskUserQuestion) as ACP elicitation/create. */
-export function makeOnElicitation(deps: {
-  sessionId: string;
-  channel: ElicitationChannel;
-}): OnElicitation {
+export function makeOnElicitation(deps: { sessionId: string; channel: ElicitationChannel }): OnElicitation {
   return async (request, options): Promise<ElicitationResult> => {
     if (request.mode === "url") {
       return { action: "decline" };
@@ -26,10 +20,7 @@ export function makeOnElicitation(deps: {
       ...(request.title ? { title: request.title } : {}),
     };
     try {
-      const response = await deps.channel.requestElicitation(
-        params as v2.CreateElicitationRequest,
-        options.signal,
-      );
+      const response = await deps.channel.requestElicitation(params as v2.CreateElicitationRequest, options.signal);
       if (response.action === "accept") {
         return {
           action: "accept",

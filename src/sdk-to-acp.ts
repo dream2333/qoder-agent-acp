@@ -61,8 +61,7 @@ export function mapMessage(
   suppress?: Set<string>,
 ): v2.SessionUpdate[] {
   const updates: v2.SessionUpdate[] = [];
-  const messageId =
-    (message.type === "assistant" ? ledger?.messageId() : undefined) ?? message.uuid ?? sessionId;
+  const messageId = (message.type === "assistant" ? ledger?.messageId() : undefined) ?? message.uuid ?? sessionId;
   const content = message.message.content;
   if (typeof content === "string") {
     if (content.length > 0 && message.type === "assistant") {
@@ -78,13 +77,13 @@ export function mapMessage(
     const block = raw as Record<string, unknown>;
     const type = block.type;
     if (type === "text" && typeof block.text === "string" && block.text.length > 0) {
-      if (ledger && message.type === "assistant" && ledger.takeStreamed(block as { type: string; text: string }).done) {
-        continue;
-      }
+      const text =
+        message.type === "assistant" ? (ledger?.unstreamedText("text", block.text) ?? block.text) : block.text;
+      if (!text) continue;
       updates.push(
         message.type === "assistant"
-          ? { sessionUpdate: "agent_message_chunk", messageId, content: { type: "text", text: block.text } }
-          : { sessionUpdate: "user_message_chunk", messageId, content: { type: "text", text: block.text } },
+          ? { sessionUpdate: "agent_message_chunk", messageId, content: { type: "text", text } }
+          : { sessionUpdate: "user_message_chunk", messageId, content: { type: "text", text } },
       );
     } else if (
       type === "thinking" &&
@@ -92,13 +91,12 @@ export function mapMessage(
       typeof block.thinking === "string" &&
       block.thinking.length > 0
     ) {
-      if (ledger && ledger.takeStreamed(block as { type: string; thinking: string }).done) {
-        continue;
-      }
+      const text = ledger?.unstreamedText("thinking", block.thinking) ?? block.thinking;
+      if (!text) continue;
       updates.push({
         sessionUpdate: "agent_thought_chunk",
         messageId,
-        content: { type: "text", text: block.thinking },
+        content: { type: "text", text },
       });
     } else if (type === "tool_use" && typeof block.id === "string" && typeof block.name === "string") {
       if (emitted.has(block.id) || suppress?.has(block.id)) continue;

@@ -32,11 +32,7 @@ export function diffContent(diff: DiffPreview): v2.ToolCallContent {
  * tool output carries no structured patch, and ACP clients render the patch
  * from oldText/newText themselves.
  */
-export function editDiff(
-  toolName: string,
-  input: Record<string, unknown>,
-  cwd: string,
-): DiffPreview | undefined {
+export function editDiff(toolName: string, input: Record<string, unknown>, cwd: string): DiffPreview | undefined {
   if (toolName !== "Edit" && toolName !== "Write" && toolName !== "NotebookEdit") return undefined;
   const filePath = input.file_path ?? input.notebook_path;
   if (typeof filePath !== "string") return undefined;
@@ -59,9 +55,7 @@ export function editDiff(
   if (typeof oldString !== "string" || typeof newString !== "string") return undefined;
   if (!oldText.includes(oldString)) return undefined;
   const newText =
-    input.replace_all === true
-      ? oldText.split(oldString).join(newString)
-      : oldText.replace(oldString, newString);
+    input.replace_all === true ? oldText.split(oldString).join(newString) : oldText.replace(oldString, newString);
   if (newText.length > MAX_BYTES) return undefined;
   return { path: resolved, oldText, newText };
 }

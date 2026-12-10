@@ -11,12 +11,18 @@ const q = query({
   },
 });
 const seen = new Set();
-const timer = setTimeout(() => { console.error("TIMEOUT"); process.exit(2); }, 100_000);
+const timer = setTimeout(() => {
+  console.error("TIMEOUT");
+  process.exit(2);
+}, 100_000);
 for await (const m of q) {
   console.error("msg:", m.type, m.subtype ?? "");
   if (m.type === "stream_event") {
     const e = m.event;
-    const key = e.type + (e.delta?.type ? ":" + e.delta.type : "") + (e.content_block?.type ? ":block:" + e.content_block.type : "");
+    const key =
+      e.type +
+      (e.delta?.type ? ":" + e.delta.type : "") +
+      (e.content_block?.type ? ":block:" + e.content_block.type : "");
     if (!seen.has(key)) {
       seen.add(key);
       console.log(JSON.stringify({ key, parent: m.parent_tool_use_id, event: e }).slice(0, 400));

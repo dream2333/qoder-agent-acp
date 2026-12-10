@@ -32,10 +32,7 @@ export class Subagents {
   private readonly byLaunch = new Map<string, Child>();
   private readonly bySession = new Map<string, Child>();
   /** Agent tool_use seen, waiting for its task_started (or vice versa). */
-  private readonly pendingLaunches = new Map<
-    string,
-    { title?: string; prompt?: string; background?: boolean }
-  >();
+  private readonly pendingLaunches = new Map<string, { title?: string; prompt?: string; background?: boolean }>();
 
   constructor(
     private readonly rootSessionId: string,
@@ -272,7 +269,7 @@ export class Subagents {
     }
     child.finished = true;
     const replyId = `${child.launchId}:reply`;
-    const text = child.background ? (child.summary || child.replyText || "") : (child.replyText ?? "");
+    const text = child.background ? child.summary || child.replyText || "" : (child.replyText ?? "");
     if (text.length > 0) {
       this.emitter.send(child.sessionId, {
         sessionUpdate: "session_message",

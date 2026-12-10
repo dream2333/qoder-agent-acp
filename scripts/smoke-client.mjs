@@ -33,11 +33,17 @@ function send(method, params, isNotification = false) {
 const rl = readline.createInterface({ input: child.stdout });
 rl.on("line", (line) => {
   let msg;
-  try { msg = JSON.parse(line); } catch { console.error("non-json:", line.slice(0, 200)); return; }
+  try {
+    msg = JSON.parse(line);
+  } catch {
+    console.error("non-json:", line.slice(0, 200));
+    return;
+  }
   if (msg.id !== undefined && pending.has(msg.id)) {
     const { resolve, reject } = pending.get(msg.id);
     pending.delete(msg.id);
-    msg.error ? reject(new Error(JSON.stringify(msg.error))) : resolve(msg.result);
+    if (msg.error) reject(new Error(JSON.stringify(msg.error)));
+    else resolve(msg.result);
     return;
   }
   if (msg.method === "session/update") {
@@ -58,16 +64,30 @@ rl.on("line", (line) => {
   }
   if (msg.method === "session/request_permission") {
     console.log("[perm] auto-allow:", msg.params.title);
-    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { outcome: { outcome: "selected", optionId: "allow-once" } } }) + "\n");
+    child.stdin.write(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: msg.id,
+        result: { outcome: { outcome: "selected", optionId: "allow-once" } },
+      }) + "\n",
+    );
     return;
   }
   console.log("[recv]", JSON.stringify(msg).slice(0, 200));
 });
 
-const timeout = setTimeout(() => { console.error("TIMEOUT"); child.kill(); process.exit(2); }, 300_000);
+const timeout = setTimeout(() => {
+  console.error("TIMEOUT");
+  child.kill();
+  process.exit(2);
+}, 300_000);
 
 try {
-  const init = await send("initialize", { protocolVersion: 2, info: { name: "smoke", version: "0.0.0" }, capabilities: {} });
+  const init = await send("initialize", {
+    protocolVersion: 2,
+    info: { name: "smoke", version: "0.0.0" },
+    capabilities: {},
+  });
   console.log("initialize ok:", JSON.stringify(init).slice(0, 200));
   if (init.protocolVersion !== 2 || !init.info) throw new Error("not a v2 initialize response");
   const created = await send("session/new", { cwd, mcpServers: [] });
@@ -75,22 +95,45 @@ try {
   console.log("session:", sessionId);
   const promptResult = await send("session/prompt", {
     sessionId,
-    prompt: [{ type: "text", text: "请调用 Agent 工具派一个子代理（subagent_type 用 Explore）去完成：统计当前目录的文件数量并列出最大的 3 个文件。必须委派给子代理，不要自己做。完成后简短汇报。" }],
+    prompt: [
+      {
+        type: "text",
+        text: "请调用 Agent 工具派一个子代理（subagent_type 用 Explore）去完成：统计当前目录的文件数量并列出最大的 3 个文件。必须委派给子代理，不要自己做。完成后简短汇报。",
+      },
+    ],
   });
   console.log("prompt inserted:", JSON.stringify(promptResult));
   const idle = await finished;
   console.log("root idle:", JSON.stringify(idle));
 
   const checks = {
-    "subagent_update announce (running)": events.some((e) => e.sid === sessionId && e.update.sessionUpdate === "subagent_update" && e.update.state?.state === "running"),
-    "launch session_message pair": events.filter((e) => e.update.sessionUpdate === "session_message" && e.update.messageId && !e.update.messageId.endsWith(":reply")).length >= 2,
-    "child traffic on child session": events.some((e) => e.sid !== sessionId && ["agent_message_chunk", "tool_call_update"].includes(e.update.sessionUpdate)),
-    "reply session_message": events.some((e) => e.update.sessionUpdate === "session_message" && e.update.messageId?.endsWith(":reply")),
-    "subagent_update idle": events.some((e) => e.sid === sessionId && e.update.sessionUpdate === "subagent_update" && e.update.state?.state === "idle"),
-    "child state_update idle": events.some((e) => e.sid !== sessionId && e.update.sessionUpdate === "state_update" && e.update.state === "idle"),
+    "subagent_update announce (running)": events.some(
+      (e) => e.sid === sessionId && e.update.sessionUpdate === "subagent_update" && e.update.state?.state === "running",
+    ),
+    "launch session_message pair":
+      events.filter(
+        (e) =>
+          e.update.sessionUpdate === "session_message" && e.update.messageId && !e.update.messageId.endsWith(":reply"),
+      ).length >= 2,
+    "child traffic on child session": events.some(
+      (e) => e.sid !== sessionId && ["agent_message_chunk", "tool_call_update"].includes(e.update.sessionUpdate),
+    ),
+    "reply session_message": events.some(
+      (e) => e.update.sessionUpdate === "session_message" && e.update.messageId?.endsWith(":reply"),
+    ),
+    "subagent_update idle": events.some(
+      (e) => e.sid === sessionId && e.update.sessionUpdate === "subagent_update" && e.update.state?.state === "idle",
+    ),
+    "child state_update idle": events.some(
+      (e) => e.sid !== sessionId && e.update.sessionUpdate === "state_update" && e.update.state === "idle",
+    ),
     "delegation messageId == Agent toolCallId": (() => {
-      const agentCall = events.find((e) => e.sid === sessionId && e.update.sessionUpdate === "tool_call_update" && e.update.name === "Agent");
-      const launchMsg = events.find((e) => e.update.sessionUpdate === "session_message" && !e.update.messageId?.endsWith(":reply"));
+      const agentCall = events.find(
+        (e) => e.sid === sessionId && e.update.sessionUpdate === "tool_call_update" && e.update.name === "Agent",
+      );
+      const launchMsg = events.find(
+        (e) => e.update.sessionUpdate === "session_message" && !e.update.messageId?.endsWith(":reply"),
+      );
       return agentCall && launchMsg && agentCall.update.toolCallId === launchMsg.update.messageId;
     })(),
   };

@@ -4,8 +4,8 @@
  * outbound notification/request for golden snapshots.
  */
 import * as v2 from "@agentclientprotocol/sdk/experimental/v2/unstable";
+import { pushable } from "it-pushable";
 import { qoderAgentApp } from "../agent.js";
-import { Pushable } from "../utils.js";
 
 export interface ScriptContext {
   sessionId: string;
@@ -54,7 +54,7 @@ export function mockedQuery(params: {
   updateByokConfig(input: unknown): Promise<void>;
   deleteByokConfig(target: unknown): Promise<void>;
 } {
-  const out = new Pushable<Record<string, unknown>>();
+  const out = pushable<Record<string, unknown>>({ objectMode: true });
   const options = params.options ?? {};
   let resolveInterrupt!: () => void;
   const interrupted = new Promise<void>((resolve) => (resolveInterrupt = resolve));
@@ -144,7 +144,15 @@ export function mockedQuery(params: {
     initializationResult: () =>
       Promise.resolve({
         models: [
-          { value: "model-a", displayName: "Model A", description: "first", isDefault: true, maxInputTokens: 200000, efforts: ["low", "high"], defaultEffort: "low" },
+          {
+            value: "model-a",
+            displayName: "Model A",
+            description: "first",
+            isDefault: true,
+            maxInputTokens: 200000,
+            efforts: ["low", "high"],
+            defaultEffort: "low",
+          },
           { value: "model-b", displayName: "Model B", description: "second", maxInputTokens: 100000 },
         ],
         permissionMode: "default",
@@ -256,26 +264,14 @@ export const msg = {
     parent_tool_use_id: parent,
     message: { id: `m-${uuid}`, role: "assistant", content: [{ type: "thinking", thinking: text }] },
   }),
-  toolUse: (
-    uuid: string,
-    id: string,
-    name: string,
-    input: Record<string, unknown>,
-    parent: string | null = null,
-  ) => ({
+  toolUse: (uuid: string, id: string, name: string, input: Record<string, unknown>, parent: string | null = null) => ({
     type: "assistant",
     uuid,
     session_id: "s",
     parent_tool_use_id: parent,
     message: { id: `m-${uuid}`, role: "assistant", content: [{ type: "tool_use", id, name, input }] },
   }),
-  toolResult: (
-    uuid: string,
-    toolUseId: string,
-    content: string,
-    parent: string | null = null,
-    isError = false,
-  ) => ({
+  toolResult: (uuid: string, toolUseId: string, content: string, parent: string | null = null, isError = false) => ({
     type: "user",
     uuid,
     session_id: "s",
@@ -389,11 +385,7 @@ export async function runScenario(options: RunOptions): Promise<string> {
         options.onUpdate(params as { sessionId: string; update: Record<string, unknown> });
       }
       const update = params.update as { sessionUpdate?: string; state?: string };
-      if (
-        params.sessionId === rootSessionId &&
-        update.sessionUpdate === "state_update" &&
-        update.state === "idle"
-      ) {
+      if (params.sessionId === rootSessionId && update.sessionUpdate === "state_update" && update.state === "idle") {
         idleCount++;
         if (idleCount >= wantedIdles) resolveIdle();
       }
@@ -444,19 +436,18 @@ export async function runScenario(options: RunOptions): Promise<string> {
       await new Promise((resolve) => setTimeout(resolve, 50));
       return normalize(recorded, rootSessionId);
     }
-    const prompts = options.prompts ?? [{ text: "test prompt" }];
-    const first = ctx.request(v2.methods.agent.session.prompt, {
+    const [first = { text: "test prompt" }, ...remaining] = options.prompts ?? [];
+    await ctx.request(v2.methods.agent.session.prompt, {
       sessionId: rootSessionId,
-      prompt: (options.promptBlocks ?? [{ type: "text", text: prompts[0].text }]) as v2.ContentBlock[],
-      ...(prompts[0].idempotencyKey ? { idempotencyKey: prompts[0].idempotencyKey } : {}),
+      prompt: (options.promptBlocks ?? [{ type: "text", text: first.text }]) as v2.ContentBlock[],
+      ...(first.idempotencyKey ? { idempotencyKey: first.idempotencyKey } : {}),
     });
-    await first;
     if (options.afterPrompt) await options.afterPrompt(ctx, rootSessionId);
-    for (let i = 1; i < prompts.length; i++) {
+    for (const prompt of remaining) {
       await ctx.request(v2.methods.agent.session.prompt, {
         sessionId: rootSessionId,
-        prompt: [{ type: "text", text: prompts[i].text }],
-        ...(prompts[i].idempotencyKey ? { idempotencyKey: prompts[i].idempotencyKey } : {}),
+        prompt: [{ type: "text", text: prompt.text }],
+        ...(prompt.idempotencyKey ? { idempotencyKey: prompt.idempotencyKey } : {}),
       });
     }
     await Promise.race([
@@ -480,8 +471,7 @@ function normalize(recorded: Array<Record<string, unknown>>, rootSessionId: stri
   let idCount = 0;
   const uuidRe = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g;
   const lines = recorded.map((entry) => {
-    const update = (entry.params as { update?: { sessionUpdate?: string; sessionId?: string } })
-      ?.update;
+    const update = (entry.params as { update?: { sessionUpdate?: string; sessionId?: string } })?.update;
     if (update?.sessionUpdate === "subagent_update" && update.sessionId && !tokens.has(update.sessionId)) {
       tokens.set(update.sessionId, `$CHILD${++childCount}`);
     }

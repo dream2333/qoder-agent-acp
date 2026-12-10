@@ -1,9 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import {
-  McpOverAcpCaller,
-  type HasConnectionContext,
-} from "@agentclientprotocol/sdk/experimental/v2/unstable";
+import { McpOverAcpCaller, type HasConnectionContext } from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import type * as v2 from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import type { McpServerConfig } from "@qoder-ai/qoder-agent-sdk";
 import { log } from "./utils.js";
@@ -27,14 +24,21 @@ function acpBridge(server: v2.McpServerAcp, deps: McpBridgeDeps): McpServerConfi
   // SDK's typed layer validates the {result}|{error} envelope. Reach the raw
   // connection through the published context symbol to skip that validation.
   let contextSymbol: symbol | undefined;
-  for (let obj: object | null = deps.ctx; obj && !contextSymbol; obj = Object.getPrototypeOf(obj)) {
+  for (let obj: object | null = deps.ctx; obj && !contextSymbol; obj = Object.getPrototypeOf(obj) as object | null) {
     contextSymbol = Object.getOwnPropertySymbols(obj).find((s) => s.description === "connectionContextOf");
   }
   if (!contextSymbol) throw new Error("ACP context has no connection symbol");
-  const connection = (deps.ctx as unknown as Record<symbol, () => {
-    sendRequest: (method: string, params: unknown) => Promise<Record<string, unknown>>;
-    sendNotification: (method: string, params: unknown) => Promise<void>;
-  }>)[contextSymbol]();
+  const getConnection = (
+    deps.ctx as unknown as Record<
+      symbol,
+      () => {
+        sendRequest: (method: string, params: unknown) => Promise<Record<string, unknown>>;
+        sendNotification: (method: string, params: unknown) => Promise<void>;
+      }
+    >
+  )[contextSymbol];
+  if (typeof getConnection !== "function") throw new Error("ACP context connection symbol is not callable");
+  const connection = getConnection.call(deps.ctx);
   let connectionId: string | undefined;
   let negotiatedVersion = "2026-07-28";
   // One shared handshake promise: concurrent callers wait on the same
@@ -45,7 +49,6 @@ function acpBridge(server: v2.McpServerAcp, deps: McpBridgeDeps): McpServerConfi
     if (!handshake) {
       handshake = (async () => {
         const res = await raw.request("mcp/connect", { serverId: server.serverId });
-        log("mcp connect response", server.name, JSON.stringify(res));
         if (typeof res.connectionId !== "string") {
           throw new Error("mcp/connect returned no connectionId");
         }
@@ -53,8 +56,8 @@ function acpBridge(server: v2.McpServerAcp, deps: McpBridgeDeps): McpServerConfi
         deps.disposers.push(async () => {
           try {
             await raw.request("mcp/disconnect", { connectionId });
-          } catch (error) {
-            log("mcp disconnect failed", server.name, error instanceof Error ? error.message : error);
+          } catch {
+            log("mcp disconnect failed", server.name);
           }
         });
         const init = await connection.sendRequest("mcp/message", {
@@ -66,8 +69,8 @@ function acpBridge(server: v2.McpServerAcp, deps: McpBridgeDeps): McpServerConfi
             clientInfo: { name: "qoder-agent-acp", version: "0.1.0" },
           },
         });
-        log("mcp negotiated", server.name, JSON.stringify(init).slice(0, 200));
         negotiatedVersion = typeof init.protocolVersion === "string" ? init.protocolVersion : "2025-06-18";
+        log("mcp negotiated", server.name);
         await connection.sendNotification("mcp/message", {
           connectionId,
           method: "notifications/initialized",
@@ -88,8 +91,8 @@ function acpBridge(server: v2.McpServerAcp, deps: McpBridgeDeps): McpServerConfi
   async function sendMcp(method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
     try {
       await ensureHandshake();
-    } catch (error) {
-      log("mcp handshake failed, falling back to SDK caller", server.name, error instanceof Error ? error.message : error);
+    } catch {
+      log("mcp handshake failed, falling back to SDK caller", server.name);
       const outcome = await deps.caller.request(deps.ctx, server.serverId, method, params, {
         sessionId: deps.sessionId,
       });
@@ -113,7 +116,6 @@ function acpBridge(server: v2.McpServerAcp, deps: McpBridgeDeps): McpServerConfi
       method,
       params: requestParams,
     });
-    log("mcp message response", method, JSON.stringify(res).slice(0, 300));
     if (res.error) throw new Error(JSON.stringify(res.error));
     return (res.result ?? res) as Record<string, unknown>;
   }
@@ -123,8 +125,8 @@ function acpBridge(server: v2.McpServerAcp, deps: McpBridgeDeps): McpServerConfi
       const result = (await sendMcp("tools/list", {})) as { tools?: unknown[] };
       log("mcp tools/list ok", server.name, result?.tools?.length ?? 0, "tools");
       return result as { tools: [] };
-    } catch (error) {
-      log("mcp tools/list threw", server.name, error instanceof Error ? { ...error, message: error.message, data: (error as { data?: unknown }).data } : error);
+    } catch {
+      log("mcp tools/list threw", server.name);
       return { tools: [] };
     }
   });
@@ -133,7 +135,7 @@ function acpBridge(server: v2.McpServerAcp, deps: McpBridgeDeps): McpServerConfi
       const result = await sendMcp("tools/call", request.params as Record<string, unknown>);
       return result as { content: [] };
     } catch (error) {
-      log("mcp tools/call threw", server.name, error instanceof Error ? { ...error, message: error.message, data: (error as { data?: unknown }).data } : error);
+      log("mcp tools/call threw", server.name);
       return { content: [{ type: "text", text: String(error) }], isError: true };
     }
   });
@@ -158,8 +160,8 @@ export function convertMcpServers(
       try {
         out[server.name] = acpBridge(server, deps);
         log("mcp bridge created", server.name, server.serverId);
-      } catch (error) {
-        log("mcp bridge creation failed", server.name, error instanceof Error ? error.message : error);
+      } catch {
+        log("mcp bridge creation failed", server.name);
       }
     } else if (raw.type === "stdio") {
       const server = raw as { name: string; command: string; args?: string[]; env?: v2.EnvVariable[] };

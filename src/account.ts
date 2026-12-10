@@ -29,9 +29,7 @@ function meter(bucket: UsageQuotaBucket): v2.QuotaMeter {
     ...(bucket.remaining !== undefined ? { remaining: bucket.remaining } : {}),
     ...(percent !== undefined ? { usedPercent: percent } : {}),
     ...(bucket.unit ? { unit: bucket.unit } : {}),
-    ...(percent !== undefined
-      ? { status: percent >= 100 ? "exceeded" : percent >= 80 ? "warning" : "ok" }
-      : {}),
+    ...(percent !== undefined ? { status: percent >= 100 ? "exceeded" : percent >= 80 ? "warning" : "ok" } : {}),
   };
 }
 
@@ -77,7 +75,10 @@ export function quotaPools(info: UsageInfo | null): v2.QuotaPool[] {
   return pools;
 }
 
-function apiKeyFromHeaders(headers: Record<string, string> | undefined): { apiKey?: string; authType?: "bearer" | "api-key" } {
+function apiKeyFromHeaders(headers: Record<string, string> | undefined): {
+  apiKey?: string;
+  authType?: "bearer" | "api-key";
+} {
   if (!headers) return {};
   for (const [name, value] of Object.entries(headers)) {
     if (name.toLowerCase() === "authorization") {
@@ -127,7 +128,7 @@ export class AccountPlane {
             active: true,
             ...(account.name ? { name: account.name } : {}),
             ...(account.email ? { email: account.email } : {}),
-            ...(account.organizationName ?? account.organization
+            ...((account.organizationName ?? account.organization)
               ? { organization: account.organizationName ?? account.organization }
               : {}),
             ...(account.subscriptionType ? { description: account.subscriptionType } : {}),
@@ -213,9 +214,7 @@ export class AccountPlane {
       "providerId" in c ? c.providerId === params.providerId : c.key === params.providerId,
     );
     if (!config) {
-      throw RequestError.invalidParams(
-        `Unknown provider: ${params.providerId}; create it in Qoder first`,
-      );
+      throw RequestError.invalidParams(`Unknown provider: ${params.providerId}; create it in Qoder first`);
     }
     const auth = apiKeyFromHeaders(params.headers);
     if ("providerId" in config) {

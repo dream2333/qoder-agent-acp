@@ -30,8 +30,6 @@ export class AnnouncedChildren {
 
 export function restrictedChild(children: AnnouncedChildren, sessionId: string): void {
   if (children.childOf(sessionId)) {
-    throw RequestError.invalidParams(
-      `Session ${sessionId} is a subagent session; only session/cancel may name it`,
-    );
+    throw RequestError.invalidParams(`Session ${sessionId} is a subagent session; only session/cancel may name it`);
   }
 }

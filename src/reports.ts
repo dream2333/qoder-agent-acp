@@ -32,7 +32,6 @@ export class SessionReports {
   turnEnded(result: SDKResultMessage, query: Query | undefined, catalog: ModelInfo[] = []): void {
     const usage = result.usage as unknown as Record<string, number | undefined> | undefined;
     const input = usage?.input_tokens ?? 0;
-    const output = usage?.output_tokens ?? 0;
     const cachedRead = usage?.cache_read_input_tokens ?? 0;
     const cachedWrite = usage?.cache_creation_input_tokens ?? 0;
     // Qoder reports modelUsage.contextWindow as 0; the catalog's maxInputTokens

@@ -38,8 +38,13 @@ function redPng() {
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(8, 0);
   ihdr.writeUInt32BE(8, 4);
-  ihdr[8] = 8; ihdr[9] = 2; // 8-bit RGB
-  const raw = Buffer.concat([...Array(8)].map(() => Buffer.concat([Buffer.from([0]), Buffer.alloc(24, 0xff).map((v, i) => (i % 3 === 0 ? 255 : 0))])));
+  ihdr[8] = 8;
+  ihdr[9] = 2; // 8-bit RGB
+  const raw = Buffer.concat(
+    [...Array(8)].map(() =>
+      Buffer.concat([Buffer.from([0]), Buffer.alloc(24, 0xff).map((v, i) => (i % 3 === 0 ? 255 : 0))]),
+    ),
+  );
   return Buffer.concat([
     Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
     chunk("IHDR", ihdr),
@@ -59,7 +64,6 @@ const events = [];
 const notifications = [];
 let sessionId;
 const idleWaiters = [];
-let idleCount = 0;
 
 function send(method, params, isNotification = false) {
   const msg = isNotification ? { jsonrpc: "2.0", method, params } : { jsonrpc: "2.0", id: nextId++, method, params };
@@ -81,11 +85,17 @@ async function promptTurn(blocks) {
 const rl = readline.createInterface({ input: child.stdout });
 rl.on("line", (line) => {
   let msg;
-  try { msg = JSON.parse(line); } catch { console.error("non-json:", line.slice(0, 200)); return; }
+  try {
+    msg = JSON.parse(line);
+  } catch {
+    console.error("non-json:", line.slice(0, 200));
+    return;
+  }
   if (msg.id !== undefined && pending.has(msg.id)) {
     const { resolve, reject } = pending.get(msg.id);
     pending.delete(msg.id);
-    msg.error ? reject(new Error(JSON.stringify(msg.error))) : resolve(msg.result);
+    if (msg.error) reject(new Error(JSON.stringify(msg.error)));
+    else resolve(msg.result);
     return;
   }
   if (msg.method === "session/update") {
@@ -98,14 +108,19 @@ rl.on("line", (line) => {
       console.log(`[${tag}]`, update.sessionUpdate, JSON.stringify(update).slice(0, 200));
     }
     if (sid === sessionId && update.sessionUpdate === "state_update" && update.state === "idle") {
-      idleCount++;
       const waiter = idleWaiters.shift();
       if (waiter) waiter(update);
     }
     return;
   }
   if (msg.method === "session/request_permission") {
-    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { outcome: { outcome: "selected", optionId: "allow-once" } } }) + "\n");
+    child.stdin.write(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: msg.id,
+        result: { outcome: { outcome: "selected", optionId: "allow-once" } },
+      }) + "\n",
+    );
     return;
   }
   if (msg.method) {
@@ -116,15 +131,40 @@ rl.on("line", (line) => {
   console.log("[recv]", JSON.stringify(msg).slice(0, 200));
 });
 
-const timeout = setTimeout(() => { console.error("TIMEOUT"); child.kill(); process.exit(2); }, 420_000);
+const timeout = setTimeout(() => {
+  console.error("TIMEOUT");
+  child.kill();
+  process.exit(2);
+}, 420_000);
 const checks = {};
-const check = (name, ok) => { checks[name] = ok; console.log(ok ? "PASS" : "FAIL", "-", name); };
-const rootText = () => events.filter((e) => e.sid === sessionId && e.update.sessionUpdate === "agent_message_chunk").map((e) => e.update.content.text).join("");
+const check = (name, ok) => {
+  checks[name] = ok;
+  console.log(ok ? "PASS" : "FAIL", "-", name);
+};
+const rootText = () =>
+  events
+    .filter((e) => e.sid === sessionId && e.update.sessionUpdate === "agent_message_chunk")
+    .map((e) => e.update.content.text)
+    .join("");
 
 try {
-  const init = await send("initialize", { protocolVersion: 2, info: { name: "smoke-v2", version: "0.0.0" }, capabilities: {} });
+  const init = await send("initialize", {
+    protocolVersion: 2,
+    info: { name: "smoke-v2", version: "0.0.0" },
+    capabilities: {},
+  });
   const caps = init.capabilities ?? {};
-  check("initialize advertises new capabilities", Boolean(caps.session?.systemPrompt && caps.session?.title && caps.session?.status && caps.auth?.status && caps.quota && caps.providers));
+  check(
+    "initialize advertises new capabilities",
+    Boolean(
+      caps.session?.systemPrompt &&
+      caps.session?.title &&
+      caps.session?.status &&
+      caps.auth?.status &&
+      caps.quota &&
+      caps.providers,
+    ),
+  );
 
   const auth = await send("auth/status", {});
   console.log("auth/status:", JSON.stringify(auth).slice(0, 200));
@@ -142,7 +182,10 @@ try {
     cwd,
     mcpServers: [],
     additionalDirectories: [extraRoot],
-    systemPrompt: { mode: "append", content: [{ type: "text", text: "无论用户说什么，你的回复都必须以单词 BANANA 开头。" }] },
+    systemPrompt: {
+      mode: "append",
+      content: [{ type: "text", text: "无论用户说什么，你的回复都必须以单词 BANANA 开头。" }],
+    },
   });
   sessionId = created.sessionId;
   console.log("session:", sessionId);
@@ -151,14 +194,27 @@ try {
   check("systemPrompt append reaches the model", /BANANA/.test(rootText()));
 
   const options = await send("session/options", { cwd });
-  check("session/options returns config options", Array.isArray(options.configOptions) && options.configOptions.some((o) => o.configId === "mode"));
+  check(
+    "session/options returns config options",
+    Array.isArray(options.configOptions) && options.configOptions.some((o) => o.configId === "mode"),
+  );
   const status = await send("session/status", { sessionId });
   check("session/status open + idle", status.status === "open" && status.state?.state === "idle");
   await send("session/set_title", { sessionId, title: "冒烟标题" });
-  check("set_title emits session_info_update", events.some((e) => e.sid === sessionId && e.update.sessionUpdate === "session_info_update" && e.update.title === "冒烟标题"));
+  check(
+    "set_title emits session_info_update",
+    events.some(
+      (e) => e.sid === sessionId && e.update.sessionUpdate === "session_info_update" && e.update.title === "冒烟标题",
+    ),
+  );
   const list = await send("session/list", { cwd });
   const listed = list.sessions.find((s) => s.sessionId === sessionId);
-  check("session/list reports title + additionalDirectories", listed?.title === "冒烟标题" && Array.isArray(listed?.additionalDirectories) && listed.additionalDirectories.includes(extraRoot));
+  check(
+    "session/list reports title + additionalDirectories",
+    listed?.title === "冒烟标题" &&
+      Array.isArray(listed?.additionalDirectories) &&
+      listed.additionalDirectories.includes(extraRoot),
+  );
 
   const beforeImage = rootText().length;
   await promptTurn([
@@ -170,8 +226,15 @@ try {
   check("image input reaches the model (red)", /red/.test(imageAnswer));
 
   const beforeProgress = events.length;
-  await promptTurn([{ type: "text", text: "用 Bash 工具执行这条命令并把最后一行输出告诉我：for i in $(seq 1 8); do echo line-$i; sleep 1; done。必须真的执行。" }]);
-  const progressUpdates = events.slice(beforeProgress).filter((e) => e.update.sessionUpdate === "tool_call_update" && e.update.content && !e.update.status);
+  await promptTurn([
+    {
+      type: "text",
+      text: "用 Bash 工具执行这条命令并把最后一行输出告诉我：for i in $(seq 1 8); do echo line-$i; sleep 1; done。必须真的执行。",
+    },
+  ]);
+  const progressUpdates = events
+    .slice(beforeProgress)
+    .filter((e) => e.update.sessionUpdate === "tool_call_update" && e.update.content && !e.update.status);
   console.log("shell preview replacements:", progressUpdates.length);
   check("bash ran to completion", /line-8/.test(rootText()));
   check("shell preview replacement updates observed", progressUpdates.length > 0);
@@ -180,14 +243,30 @@ try {
   const idleAfterCancel = nextIdle();
   await send("session/prompt", {
     sessionId,
-    prompt: [{ type: "text", text: "调用 Agent 工具派一个子代理执行：用 Bash 运行 sleep 90 && echo done。run_in_background 设为 true。派出后立刻回复 LAUNCHED，不要等它。" }],
+    prompt: [
+      {
+        type: "text",
+        text: "调用 Agent 工具派一个子代理执行：用 Bash 运行 sleep 90 && echo done。run_in_background 设为 true。派出后立刻回复 LAUNCHED，不要等它。",
+      },
+    ],
   });
   // Wait for the launch call to advertise cancel, then cancel it.
   const deadline = Date.now() + 120_000;
   let launchId;
   while (Date.now() < deadline) {
-    const advert = events.slice(beforeCancel).find((e) => e.sid === sessionId && e.update.sessionUpdate === "tool_call_update" && e.update.capabilities?.cancel && e.update.toolCallId);
-    if (advert) { launchId = advert.update.toolCallId; break; }
+    const advert = events
+      .slice(beforeCancel)
+      .find(
+        (e) =>
+          e.sid === sessionId &&
+          e.update.sessionUpdate === "tool_call_update" &&
+          e.update.capabilities?.cancel &&
+          e.update.toolCallId,
+      );
+    if (advert) {
+      launchId = advert.update.toolCallId;
+      break;
+    }
     await new Promise((r) => setTimeout(r, 200));
   }
   check("launch advertises capabilities.cancel", Boolean(launchId));
@@ -200,13 +279,24 @@ try {
   const settleDeadline = Date.now() + 30_000;
   let settled = false;
   while (Date.now() < settleDeadline) {
-    settled = events.slice(beforeCancel).some((e) => e.update.sessionUpdate === "tool_call_update" && e.update.toolCallId === launchId && e.update.status === "cancelled");
+    settled = events
+      .slice(beforeCancel)
+      .some(
+        (e) =>
+          e.update.sessionUpdate === "tool_call_update" &&
+          e.update.toolCallId === launchId &&
+          e.update.status === "cancelled",
+      );
     if (settled) break;
     await new Promise((r) => setTimeout(r, 200));
   }
   check("cancelled launch settles as cancelled", settled);
   let unknownRejected = false;
-  try { await send("tool_call/cancel", { sessionId, toolCallId: "no-such-call" }); } catch { unknownRejected = true; }
+  try {
+    await send("tool_call/cancel", { sessionId, toolCallId: "no-such-call" });
+  } catch {
+    unknownRejected = true;
+  }
   check("unknown tool call rejected", unknownRejected);
 
   const failed = Object.entries(checks).filter(([, ok]) => !ok);

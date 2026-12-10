@@ -1,9 +1,9 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
 import * as v2 from "@agentclientprotocol/sdk/experimental/v2/unstable";
-import { account, modeCalls, modelCalls, msg, runScenario, sessionList, transcript, type ScriptContext } from "./harness.js";
+import { account, modeCalls, modelCalls, msg, runScenario, sessionList, transcript } from "./harness.js";
 
 vi.mock("@qoder-ai/qoder-agent-sdk", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@qoder-ai/qoder-agent-sdk")>();
@@ -21,8 +21,7 @@ vi.mock("@qoder-ai/qoder-agent-sdk", async (importOriginal) => {
   };
 });
 
-const snapshot = (name: string, output: string) =>
-  expect(output).toMatchFileSnapshot(`__snapshots__/${name}.jsonl`);
+const snapshot = (name: string, output: string) => expect(output).toMatchFileSnapshot(`__snapshots__/${name}.jsonl`);
 
 async function expectError(promise: Promise<unknown>, detail: RegExp): Promise<void> {
   try {
@@ -134,14 +133,13 @@ describe("acp scenarios", () => {
         ctx.emit(msg.result());
       },
     });
-    const lines = output.trim().split("\n").map((l) => JSON.parse(l));
-    const replyIndex = lines.findIndex((e) =>
-      JSON.stringify(e).includes("call_agent1:reply"),
-    );
+    const lines = output
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l));
+    const replyIndex = lines.findIndex((e) => JSON.stringify(e).includes("call_agent1:reply"));
     const idleIndex = lines.findIndex(
-      (e) =>
-        e.params?.update?.sessionUpdate === "subagent_update" &&
-        e.params?.update?.state?.state === "idle",
+      (e) => e.params?.update?.sessionUpdate === "subagent_update" && e.params?.update?.state?.state === "idle",
     );
     expect(replyIndex).toBeGreaterThan(-1);
     expect(idleIndex).toBeGreaterThan(replyIndex);
@@ -190,19 +188,32 @@ describe("acp scenarios", () => {
       script: async (ctx) => {
         ctx.emit(msg.stream("s1", { type: "message_start", message: { id: "api-1" } }));
         ctx.emit(msg.stream("s2", { type: "content_block_start", index: 0, content_block: { type: "thinking" } }));
-        ctx.emit(msg.stream("s3", { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "think" } }));
+        ctx.emit(
+          msg.stream("s3", {
+            type: "content_block_delta",
+            index: 0,
+            delta: { type: "thinking_delta", thinking: "think" },
+          }),
+        );
         ctx.emit(msg.stream("s4", { type: "content_block_stop", index: 0 }));
         ctx.emit(msg.thinking("a1", "think"));
         ctx.emit(msg.stream("s5", { type: "content_block_start", index: 1, content_block: { type: "text" } }));
-        ctx.emit(msg.stream("s6", { type: "content_block_delta", index: 1, delta: { type: "text_delta", text: "hel" } }));
-        ctx.emit(msg.stream("s7", { type: "content_block_delta", index: 1, delta: { type: "text_delta", text: "lo" } }));
+        ctx.emit(
+          msg.stream("s6", { type: "content_block_delta", index: 1, delta: { type: "text_delta", text: "hel" } }),
+        );
+        ctx.emit(
+          msg.stream("s7", { type: "content_block_delta", index: 1, delta: { type: "text_delta", text: "lo" } }),
+        );
         ctx.emit(msg.stream("s8", { type: "content_block_stop", index: 1 }));
         ctx.emit(msg.assistantText("a2", "hello"));
         ctx.emit(msg.stream("s9", { type: "message_stop" }));
         ctx.emit(msg.result());
       },
     });
-    const lines = output.trim().split("\n").map((l) => JSON.parse(l));
+    const lines = output
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l));
     const thoughts = lines.filter((e) => e.params?.update?.sessionUpdate === "agent_thought_chunk");
     const texts = lines.filter((e) => e.params?.update?.sessionUpdate === "agent_message_chunk");
     expect(thoughts.length).toBe(1);
@@ -211,20 +222,57 @@ describe("acp scenarios", () => {
     await snapshot("streaming-dedup", output);
   });
 
+  it.each([
+    { block: "text", updateType: "agent_message_chunk", consolidated: msg.assistantText },
+    { block: "thinking", updateType: "agent_thought_chunk", consolidated: msg.thinking },
+  ])("delivers the missing tail when consolidated $block arrives after block stop", async (fixture) => {
+    const chunks: unknown[] = [];
+    await runScenario({
+      onUpdate: ({ update }) => {
+        if (update.sessionUpdate === fixture.updateType) chunks.push(update.content);
+      },
+      script: async (ctx) => {
+        ctx.emit(msg.stream("s1", { type: "message_start", message: { id: "api-1" } }));
+        ctx.emit(msg.stream("s2", { type: "content_block_start", index: 0, content_block: { type: fixture.block } }));
+        ctx.emit(
+          msg.stream("s3", {
+            type: "content_block_delta",
+            index: 0,
+            delta: { type: `${fixture.block}_delta`, [fixture.block]: "hel" },
+          }),
+        );
+        ctx.emit(msg.stream("s4", { type: "content_block_stop", index: 0 }));
+        ctx.emit(fixture.consolidated("a1", "hello"));
+        ctx.emit(msg.result());
+      },
+    });
+    expect(chunks).toEqual([
+      { type: "text", text: "hel" },
+      { type: "text", text: "lo" },
+    ]);
+  });
+
   it("streaming-consolidated-before-stop", async () => {
     const output = await runScenario({
       script: async (ctx) => {
         ctx.emit(msg.stream("s1", { type: "message_start", message: { id: "api-1" } }));
         ctx.emit(msg.stream("s2", { type: "content_block_start", index: 0, content_block: { type: "text" } }));
-        ctx.emit(msg.stream("s3", { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "hel" } }));
+        ctx.emit(
+          msg.stream("s3", { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "hel" } }),
+        );
         // Consolidated frame arrives before content_block_stop.
         ctx.emit(msg.assistantText("a1", "hello"));
-        ctx.emit(msg.stream("s4", { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "lo" } }));
+        ctx.emit(
+          msg.stream("s4", { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "lo" } }),
+        );
         ctx.emit(msg.stream("s5", { type: "content_block_stop", index: 0 }));
         ctx.emit(msg.result());
       },
     });
-    const lines = output.trim().split("\n").map((l) => JSON.parse(l));
+    const lines = output
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l));
     const texts = lines
       .filter((e) => e.params?.update?.sessionUpdate === "agent_message_chunk")
       .map((e) => e.params.update.content.text);
@@ -235,8 +283,11 @@ describe("acp scenarios", () => {
   it("model-switch", async () => {
     modelCalls.length = 0;
     modeCalls.length = 0;
+    let finish!: () => void;
+    const canFinish = new Promise<void>((resolve) => (finish = resolve));
     const output = await runScenario({
       script: async (ctx) => {
+        await canFinish;
         ctx.emit(msg.assistantText("a1", "ok"));
         ctx.emit(msg.result());
       },
@@ -256,6 +307,7 @@ describe("acp scenarios", () => {
           type: "id",
           value: "acceptEdits",
         });
+        finish();
       },
     });
     expect(modelCalls).toContain("model-b");
@@ -270,7 +322,12 @@ describe("acp scenarios", () => {
       script: async (ctx) => {
         const decision = (await ctx.canUseTool("Bash", { command: "ls" }, "call_bash1", {
           suggestions: [
-            { type: "addRules", behavior: "allow", destination: "session", rules: [{ toolName: "Bash", ruleContent: "ls" }] },
+            {
+              type: "addRules",
+              behavior: "allow",
+              destination: "session",
+              rules: [{ toolName: "Bash", ruleContent: "ls" }],
+            },
           ],
         })) as { behavior: string; updatedPermissions?: unknown[] };
         expect(decision.behavior).toBe("allow");
@@ -288,12 +345,17 @@ describe("acp scenarios", () => {
   it("edit-diff-preview", async () => {
     const output = await runScenario({
       script: async (ctx) => {
-        ctx.emit(msg.toolUse("a1", "call_write1", "Write", { file_path: "/tmp/harness/new-file.txt", content: "hello" }));
+        ctx.emit(
+          msg.toolUse("a1", "call_write1", "Write", { file_path: "/tmp/harness/new-file.txt", content: "hello" }),
+        );
         ctx.emit(msg.toolResult("u1", "call_write1", "written"));
         ctx.emit(msg.result());
       },
     });
-    const lines = output.trim().split("\n").map((l) => JSON.parse(l));
+    const lines = output
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l));
     const call = lines.find(
       (e) => e.params?.update?.sessionUpdate === "tool_call_update" && e.params?.update?.toolCallId === "call_write1",
     );
@@ -316,7 +378,10 @@ describe("acp scenarios", () => {
         ctx.emit(msg.result());
       },
     });
-    const lines = output.trim().split("\n").map((l) => JSON.parse(l));
+    const lines = output
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l));
     const plans = lines.filter((e) => e.params?.update?.sessionUpdate === "plan_update");
     expect(plans.length).toBe(2);
     expect(plans[1].params.update.plan.entries).toEqual([
@@ -333,7 +398,13 @@ describe("acp scenarios", () => {
     const sessionId = "11111111-2222-3333-4444-555555555555";
     transcript.info = { sessionId, cwd: "/tmp/harness" };
     transcript.messages = [
-      { type: "user", uuid: "up1", session_id: sessionId, parent_tool_use_id: null, message: { role: "user", content: [{ type: "text", text: "count files" }] } },
+      {
+        type: "user",
+        uuid: "up1",
+        session_id: sessionId,
+        parent_tool_use_id: null,
+        message: { role: "user", content: [{ type: "text", text: "count files" }] },
+      },
       msg.toolUse("a1", "call_agent1", "Agent", { description: "count", prompt: "count them" }),
       msg.toolResult("u1", "call_agent1", "5 files"),
       msg.assistantText("a2", "there are 5 files"),
@@ -357,19 +428,29 @@ describe("acp scenarios", () => {
     );
     try {
       const output = await runScenario({ script: async () => {}, resume: { sessionId } });
-      const lines = output.trim().split("\n").map((l) => JSON.parse(l));
+      const lines = output
+        .trim()
+        .split("\n")
+        .map((l) => JSON.parse(l));
       const updates = lines.map((e) => e.params?.update).filter(Boolean);
       expect(updates.some((u) => u.sessionUpdate === "user_message_chunk")).toBe(true);
       const announce = updates.find((u) => u.sessionUpdate === "subagent_update" && u.state?.state === "running");
       expect(announce).toBeTruthy();
       expect(announce.title).toBe("count");
-      const childTexts = lines.filter((e) => e.params.sessionId === announce.sessionId && e.params.update.sessionUpdate === "agent_message_chunk");
+      const childTexts = lines.filter(
+        (e) => e.params.sessionId === announce.sessionId && e.params.update.sessionUpdate === "agent_message_chunk",
+      );
       expect(childTexts.length).toBe(2);
-      expect(updates.some((u) => u.sessionUpdate === "session_message" && u.messageId === "call_agent1:reply")).toBe(true);
+      expect(updates.some((u) => u.sessionUpdate === "session_message" && u.messageId === "call_agent1:reply")).toBe(
+        true,
+      );
       expect(updates.some((u) => u.sessionUpdate === "subagent_update" && u.state?.state === "idle")).toBe(true);
       await snapshot("resume-replay", output);
     } finally {
-      fs.rmSync(path.join(os.homedir(), ".qoder", "projects", "-tmp-harness", sessionId), { recursive: true, force: true });
+      fs.rmSync(path.join(os.homedir(), ".qoder", "projects", "-tmp-harness", sessionId), {
+        recursive: true,
+        force: true,
+      });
       transcript.info = undefined;
       transcript.messages = [];
       transcript.subagents = [];
@@ -398,14 +479,19 @@ describe("acp scenarios", () => {
   it("subagent-background", async () => {
     const output = await runScenario({
       script: async (ctx) => {
-        ctx.emit(msg.toolUse("a1", "call_agent1", "Agent", { description: "bg task", prompt: "p", run_in_background: true }));
+        ctx.emit(
+          msg.toolUse("a1", "call_agent1", "Agent", { description: "bg task", prompt: "p", run_in_background: true }),
+        );
         ctx.emit(msg.taskStarted("task1", "call_agent1", "bg task", "p"));
         ctx.emit(msg.toolResult("u1", "call_agent1", "started in background"));
         ctx.emit(msg.result());
         ctx.emit(msg.taskNotification("task1", "completed"));
       },
     });
-    const lines = output.trim().split("\n").map((l) => JSON.parse(l));
+    const lines = output
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l));
     const updates = lines.map((e) => e.params?.update).filter(Boolean);
     const asyncCall = updates.find(
       (u) => u.sessionUpdate === "tool_call_update" && u.toolCallId === "call_agent1" && u.status === "completed",
@@ -414,7 +500,9 @@ describe("acp scenarios", () => {
     const rootIdleIdx = updates.findIndex((u) => u.sessionUpdate === "state_update" && u.state === "idle");
     const childIdleIdx = updates.findIndex((u) => u.sessionUpdate === "subagent_update" && u.state?.state === "idle");
     expect(childIdleIdx).toBeGreaterThan(rootIdleIdx);
-    expect(updates.some((u) => u.sessionUpdate === "session_message" && u.messageId === "call_agent1:reply")).toBe(true);
+    expect(updates.some((u) => u.sessionUpdate === "session_message" && u.messageId === "call_agent1:reply")).toBe(
+      true,
+    );
     await snapshot("subagent-background", output);
   });
 
@@ -432,9 +520,14 @@ describe("acp scenarios", () => {
         ctx.emit(msg.result());
       },
     });
-    const lines = output.trim().split("\n").map((l) => JSON.parse(l));
+    const lines = output
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l));
     const updates = lines.map((e) => e.params?.update).filter(Boolean);
-    const reqIdx = updates.findIndex((u) => u.sessionUpdate === "subagent_update" && u.state?.state === "requires_action");
+    const reqIdx = updates.findIndex(
+      (u) => u.sessionUpdate === "subagent_update" && u.state?.state === "requires_action",
+    );
     const runIdx = updates.findIndex(
       (u, i) => i > reqIdx && u.sessionUpdate === "subagent_update" && u.state?.state === "running",
     );
@@ -452,19 +545,31 @@ describe("acp scenarios", () => {
         ctx.emit(msg.result());
       },
     });
-    const lines = output.trim().split("\n").map((l) => JSON.parse(l));
+    const lines = output
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l));
     const usage = lines.find((e) => e.params?.update?.sessionUpdate === "usage_update");
     expect(usage.params.update).toMatchObject({ used: 4000, size: 200000, cost: { amount: 3, currency: "credits" } });
     await snapshot("context-usage", output);
   });
 
   it("effort-switch", async () => {
+    let finishFirst!: () => void;
+    const firstCanFinish = new Promise<void>((resolve) => (finishFirst = resolve));
     const output = await runScenario({
+      turns: 2,
+      prompts: [{ text: "first" }, { text: "next" }],
       script: async (ctx) => {
-        if ((ctx.options.extraArgs as Record<string, string> | undefined)?.["reasoning-effort"] === "high") {
-          ctx.emit(msg.assistantText("a1", "with effort"));
-          ctx.emit(msg.result());
+        await ctx.promptReceived(1);
+        if (ctx.options.resume === undefined) {
+          await firstCanFinish;
+          ctx.emit(msg.result("r1"));
+          return;
         }
+        expect(ctx.options.extraArgs).toEqual({ "reasoning-effort": "high" });
+        ctx.emit(msg.assistantText("a1", "with effort"));
+        ctx.emit(msg.result("r2"));
       },
       afterPrompt: async (ctx, sessionId) => {
         const response = await ctx.request(v2.methods.agent.session.setConfigOption, {
@@ -476,6 +581,7 @@ describe("acp scenarios", () => {
         expect(response.configOptions.find((o: { configId: string }) => o.configId === "effort")).toMatchObject({
           currentValue: "high",
         });
+        finishFirst();
       },
     });
     expect(output).toContain("with effort");
@@ -522,8 +628,9 @@ describe("acp scenarios", () => {
       ],
       script: async (ctx) => {
         await ctx.promptReceived(1);
-        const message = ctx.promptMessages[0].message as { content: Array<Record<string, unknown>> };
-        expect(message.content).toEqual([
+        const message = ctx.promptMessages[0]?.message as { content: Array<Record<string, unknown>> } | undefined;
+        expect(message).toBeDefined();
+        expect(message?.content).toEqual([
           { type: "text", text: "what is in this image?" },
           { type: "image", source: { type: "base64", media_type: "image/png", data: "aGVsbG8=" } },
           { type: "image", source: { type: "url", url: "https://example.com/pic.png" } },
@@ -578,7 +685,9 @@ describe("acp scenarios", () => {
               {
                 poolId: "plan",
                 state: "available",
-                meters: [{ meterId: "usage", used: 900, limit: 1000, remaining: 100, usedPercent: 90, status: "warning" }],
+                meters: [
+                  { meterId: "usage", used: 900, limit: 1000, remaining: 100, usedPercent: 90, status: "warning" },
+                ],
               },
               { poolId: "session", meters: [{ meterId: "credits", used: 7, unit: "credits" }] },
             ],
@@ -618,7 +727,17 @@ describe("acp scenarios", () => {
         defaultModelId: "m1",
         models: [],
       },
-      { key: "anthropic/claude-x", displayName: "Claude X", provider: "anthropic", model: "claude-x", vision: true, reasoning: true, maxInputTokens: 200000, style: "anthropic", baseUrl: "https://api.anthropic.com" },
+      {
+        key: "anthropic/claude-x",
+        displayName: "Claude X",
+        provider: "anthropic",
+        model: "claude-x",
+        vision: true,
+        reasoning: true,
+        maxInputTokens: 200000,
+        style: "anthropic",
+        baseUrl: "https://api.anthropic.com",
+      },
     ];
     account.updates.length = 0;
     account.deletes.length = 0;
@@ -628,7 +747,11 @@ describe("acp scenarios", () => {
         afterPrompt: async (ctx) => {
           const list = await ctx.request(v2.methods.agent.providers.list, {});
           expect(list.providers).toMatchObject([
-            { providerId: "my-gateway", supported: ["openai"], current: { apiType: "openai", baseUrl: "https://old.example.com" } },
+            {
+              providerId: "my-gateway",
+              supported: ["openai"],
+              current: { apiType: "openai", baseUrl: "https://old.example.com" },
+            },
             { providerId: "anthropic/claude-x", supported: ["anthropic"] },
           ]);
           await ctx.request(v2.methods.agent.providers.set, {
@@ -638,11 +761,24 @@ describe("acp scenarios", () => {
             headers: { Authorization: "Bearer sk-test" },
           });
           expect(account.updates).toEqual([
-            { providerId: "my-gateway", baseUrl: "https://new.example.com", protocol: "anthropic", apiKey: "sk-test", authType: "bearer" },
+            {
+              providerId: "my-gateway",
+              baseUrl: "https://new.example.com",
+              protocol: "anthropic",
+              apiKey: "sk-test",
+              authType: "bearer",
+            },
           ]);
           await ctx.request(v2.methods.agent.providers.disable, { providerId: "my-gateway" });
           expect(account.deletes).toEqual([{ providerId: "my-gateway" }]);
-          await expectError(ctx.request(v2.methods.agent.providers.set, { providerId: "nope", apiType: "openai", baseUrl: "https://x" }), /Unknown provider/);
+          await expectError(
+            ctx.request(v2.methods.agent.providers.set, {
+              providerId: "nope",
+              apiType: "openai",
+              baseUrl: "https://x",
+            }),
+            /Unknown provider/,
+          );
         },
       });
     } finally {
@@ -717,7 +853,9 @@ describe("acp scenarios", () => {
     expect(output).not.toContain("late frame");
     const previews = output
       .split("\n")
-      .filter((line) => line.includes('"tool_call_update"') && line.includes('"content"') && !line.includes('"status"'));
+      .filter(
+        (line) => line.includes('"tool_call_update"') && line.includes('"content"') && !line.includes('"status"'),
+      );
     expect(previews.length).toBe(3);
     expect(previews[2]).toContain("hello world!");
     await snapshot("tool-progress-replacement", output);

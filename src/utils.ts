@@ -3,68 +3,28 @@ import type * as v2 from "@agentclientprotocol/sdk/experimental/v2/unstable";
 
 export interface Emitter {
   send(sessionId: string, update: v2.SessionUpdate): void;
-  requestPermission(
-    params: v2.RequestPermissionRequest,
-    signal?: AbortSignal,
-  ): Promise<v2.RequestPermissionResponse>;
-  requestElicitation(
-    params: v2.CreateElicitationRequest,
-    signal?: AbortSignal,
-  ): Promise<v2.CreateElicitationResponse>;
+  requestPermission(params: v2.RequestPermissionRequest, signal?: AbortSignal): Promise<v2.RequestPermissionResponse>;
+  requestElicitation(params: v2.CreateElicitationRequest, signal?: AbortSignal): Promise<v2.CreateElicitationResponse>;
 }
 
 export function log(...args: unknown[]): void {
   console.error("[qoder-agent-acp]", ...args);
-  const file = process.env.QODER_ACP_DEBUG_LOG ?? "/tmp/qoder-agent-acp.log";
+  const file = process.env.QODER_ACP_DEBUG_LOG;
+  if (!file) return;
   try {
-    fs.appendFileSync(
-      file,
-      `${new Date().toISOString()} ${args.map((a) => (typeof a === "string" ? a : JSON.stringify(a))).join(" ")}\n`,
-    );
+    const { O_WRONLY, O_APPEND, O_CREAT, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
+    const fd = fs.openSync(file, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK, 0o600);
+    try {
+      const stat = fs.fstatSync(fd);
+      if (!stat.isFile() || (stat.mode & 0o077) !== 0) return;
+      fs.appendFileSync(
+        fd,
+        `${new Date().toISOString()} ${args.map((a) => (typeof a === "string" ? a : JSON.stringify(a))).join(" ")}\n`,
+      );
+    } finally {
+      fs.closeSync(fd);
+    }
   } catch {
     // logging must never break the adapter
-  }
-}
-
-/** A single-consumer async queue with push semantics, for the SDK input stream. */
-export class Pushable<T> implements AsyncIterable<T> {
-  private queue: T[] = [];
-  private waiting: ((result: IteratorResult<T>) => void) | undefined;
-  private done = false;
-
-  push(value: T): void {
-    if (this.done) return;
-    if (this.waiting) {
-      const resolve = this.waiting;
-      this.waiting = undefined;
-      resolve({ value, done: false });
-    } else {
-      this.queue.push(value);
-    }
-  }
-
-  end(): void {
-    this.done = true;
-    if (this.waiting) {
-      const resolve = this.waiting;
-      this.waiting = undefined;
-      resolve({ value: undefined as never, done: true });
-    }
-  }
-
-  [Symbol.asyncIterator](): AsyncIterator<T> {
-    return {
-      next: () => {
-        if (this.queue.length > 0) {
-          return Promise.resolve({ value: this.queue.shift()!, done: false });
-        }
-        if (this.done) {
-          return Promise.resolve({ value: undefined as never, done: true });
-        }
-        return new Promise((resolve) => {
-          this.waiting = resolve;
-        });
-      },
-    };
   }
 }

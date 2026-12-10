@@ -45,19 +45,11 @@ export class StreamLedger {
       const state = this.open.get(index);
       if (delta.type === "text_delta" && typeof delta.text === "string" && delta.text.length > 0) {
         if (state) state.text += delta.text;
-        return [
-          { sessionUpdate: "agent_message_chunk", messageId, content: { type: "text", text: delta.text } },
-        ];
+        return [{ sessionUpdate: "agent_message_chunk", messageId, content: { type: "text", text: delta.text } }];
       }
-      if (
-        delta.type === "thinking_delta" &&
-        typeof delta.thinking === "string" &&
-        delta.thinking.length > 0
-      ) {
+      if (delta.type === "thinking_delta" && typeof delta.thinking === "string" && delta.thinking.length > 0) {
         if (state) state.text += delta.thinking;
-        return [
-          { sessionUpdate: "agent_thought_chunk", messageId, content: { type: "text", text: delta.thinking } },
-        ];
+        return [{ sessionUpdate: "agent_thought_chunk", messageId, content: { type: "text", text: delta.thinking } }];
       }
       return [];
     }
@@ -68,12 +60,24 @@ export class StreamLedger {
       if (!state) return [];
       // A consolidated frame named more text than the deltas delivered:
       // emit the missing tail now that the block is complete.
-      if (state.consolidated && state.consolidated.startsWith(state.text) && state.consolidated.length > state.text.length) {
+      if (
+        state.consolidated &&
+        state.consolidated.startsWith(state.text) &&
+        state.consolidated.length > state.text.length
+      ) {
         const tail = state.consolidated.slice(state.text.length);
         const chunk =
           state.type === "thinking"
-            ? ({ sessionUpdate: "agent_thought_chunk", messageId, content: { type: "text", text: tail } } as v2.SessionUpdate)
-            : ({ sessionUpdate: "agent_message_chunk", messageId, content: { type: "text", text: tail } } as v2.SessionUpdate);
+            ? ({
+                sessionUpdate: "agent_thought_chunk",
+                messageId,
+                content: { type: "text", text: tail },
+              } as v2.SessionUpdate)
+            : ({
+                sessionUpdate: "agent_message_chunk",
+                messageId,
+                content: { type: "text", text: tail },
+              } as v2.SessionUpdate);
         return [chunk];
       }
       if (state.text.length > 0) this.delivered.push(state);
@@ -82,42 +86,24 @@ export class StreamLedger {
     return [];
   }
 
-  /**
-   * Match a consolidated block against streamed content. `done` means the
-   * block was already (or will be) delivered by deltas; nothing to emit now.
-   * Open blocks count too: the consolidated frame can arrive before
-   * content_block_stop, and the remaining deltas still follow it.
-   */
-  takeStreamed(block: { type?: string; text?: string; thinking?: string }): { done: boolean } {
-    const type = block.type ?? "";
-    const full = type === "text" ? (block.text ?? "") : (block.thinking ?? "");
-    if (full.length === 0) return { done: false };
-    const candidates = [...this.delivered, ...this.open.values()];
-    for (const entry of candidates) {
-      if (entry.type !== type || entry.text.length === 0) continue;
-      if (full === entry.text) {
-        this.removeEntry(entry);
-        return { done: true };
-      }
-      if (full.startsWith(entry.text)) {
-        entry.consolidated = full;
-        return { done: true };
-      }
-    }
-    return { done: false };
-  }
-
-  private removeEntry(entry: BlockState): void {
-    const deliveredIndex = this.delivered.indexOf(entry);
-    if (deliveredIndex >= 0) {
+  /** Return the part of a consolidated block that still needs to be emitted. */
+  unstreamedText(type: "text" | "thinking", full: string): string {
+    const deliveredIndex = this.delivered.findIndex(
+      (entry) => entry.type === type && entry.text.length > 0 && full.startsWith(entry.text),
+    );
+    const delivered = this.delivered[deliveredIndex];
+    if (delivered) {
       this.delivered.splice(deliveredIndex, 1);
-      return;
+      return full.slice(delivered.text.length);
     }
-    for (const [index, state] of this.open) {
-      if (state === entry) {
-        this.open.delete(index);
-        break;
+    for (const [index, entry] of this.open) {
+      if (entry.type === type && entry.text.length > 0 && full.startsWith(entry.text)) {
+        // More deltas can arrive until content_block_stop.
+        if (full === entry.text) this.open.delete(index);
+        else entry.consolidated = full;
+        return "";
       }
     }
+    return full;
   }
 }

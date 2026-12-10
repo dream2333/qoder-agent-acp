@@ -1,0 +1,170 @@
+import type * as v2 from "@agentclientprotocol/sdk/experimental/v2/unstable";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { AnnouncedChildren } from "../child-guard.js";
+import { QoderSession } from "../session.js";
+import { msg, setScript } from "./harness.js";
+
+vi.mock("@qoder-ai/qoder-agent-sdk", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@qoder-ai/qoder-agent-sdk")>()),
+  query: (await import("./harness.js")).mockedQuery,
+}));
+
+const sessionId = "lifecycle-test";
+const updates: v2.SessionUpdate[] = [];
+let session: QoderSession | undefined;
+
+function open(): QoderSession {
+  session = new QoderSession(
+    sessionId,
+    "/tmp",
+    {
+      send: (_id, update) => updates.push(update),
+      requestPermission: vi.fn(),
+      requestElicitation: vi.fn(),
+    },
+    new AnnouncedChildren(),
+  );
+  return session;
+}
+
+function prompt(text: string, idempotencyKey?: string): v2.PromptRequest {
+  return { sessionId, idempotencyKey, prompt: [{ type: "text", text }] };
+}
+
+function gate() {
+  let release!: () => void;
+  const promise = new Promise<void>((resolve) => (release = resolve));
+  return { promise, release };
+}
+
+afterEach(async () => {
+  await session?.dispose();
+  session = undefined;
+  updates.length = 0;
+  setScript(undefined);
+  vi.unstubAllEnvs();
+});
+
+describe("session lifecycle", () => {
+  it("rejects queued prompts on close and never emits another running state", async () => {
+    const current = open();
+    const finish = gate();
+    setScript(async (ctx) => {
+      await finish.promise;
+      ctx.emit(msg.result());
+    });
+    try {
+      await current.prompt(prompt("first"));
+      const error = { code: -32602, data: "Session is closed" };
+      const pending = expect(current.prompt(prompt("queued"))).rejects.toMatchObject(error);
+
+      await current.dispose();
+      await pending;
+      await expect(current.prompt(prompt("after close"))).rejects.toMatchObject(error);
+      expect(updates.filter((update) => update.sessionUpdate === "user_message")).toHaveLength(1);
+    } finally {
+      finish.release();
+    }
+  });
+
+  it("uses one message and one SDK input for matching keys while queued", async () => {
+    const current = open();
+    const finish = gate();
+    const received: unknown[] = [];
+    setScript(async (ctx) => {
+      await ctx.promptReceived(1);
+      await finish.promise;
+      ctx.emit(msg.result("r1"));
+      await ctx.promptReceived(2);
+      received.push(...ctx.promptMessages);
+      ctx.emit(msg.result("r2"));
+    });
+    await current.prompt(prompt("first"));
+    const one = current.prompt(prompt("second", "same-key"));
+    const two = current.prompt(prompt("second", "same-key"));
+    finish.release();
+
+    const expected = await one;
+    await expect(two).resolves.toEqual(expected);
+    await expect(current.prompt(prompt("second", "same-key"))).resolves.toEqual(expected);
+    await vi.waitFor(() => expect(current.currentState()).toMatchObject({ state: "idle" }));
+    expect(received).toHaveLength(2);
+    expect(updates.filter((update) => update.sessionUpdate === "user_message")).toHaveLength(2);
+  });
+
+  it("preserves the selected permission mode at launch and on an effort restart", async () => {
+    vi.stubEnv("QODER_ACP_PERMISSION_MODE", "bypassPermissions");
+    const current = open();
+    const launches: unknown[] = [];
+    setScript(async (ctx) => {
+      launches.push(ctx.options.permissionMode);
+      await ctx.promptReceived(1);
+      ctx.emit(msg.result(ctx.options.resume === undefined ? "r1" : "r2"));
+    });
+    await current.setConfigOption({ sessionId, configId: "mode", type: "id", value: "default" });
+    await current.prompt(prompt("first"));
+    await vi.waitFor(() => expect(current.currentState()).toMatchObject({ state: "idle", stopReason: "end_turn" }));
+    await current.setConfigOption({ sessionId, configId: "effort", type: "id", value: "high" });
+    await current.prompt(prompt("second"));
+    await vi.waitFor(() => expect(current.currentState()).toMatchObject({ state: "idle", stopReason: "end_turn" }));
+    expect(launches).toEqual(["default", "default"]);
+  });
+
+  it("does not let a retired query's EOF end a newly queued turn", async () => {
+    const current = open();
+    const finishFirst = gate();
+    const finishSecond = gate();
+    const secondReceived = gate();
+    setScript(async (ctx) => {
+      await ctx.promptReceived(1);
+      if (ctx.options.resume === undefined) {
+        await finishFirst.promise;
+        ctx.emit(msg.result("r1"));
+      } else {
+        secondReceived.release();
+        await finishSecond.promise;
+        ctx.emit(msg.result("r2"));
+      }
+    });
+    try {
+      await current.prompt(prompt("first"));
+      await current.setConfigOption({ sessionId, configId: "effort", type: "id", value: "high" });
+      const second = current.prompt(prompt("second"));
+      finishFirst.release();
+      await second;
+      await secondReceived.promise;
+      expect(current.currentState()).toMatchObject({ state: "running" });
+      expect(
+        updates.filter((update) => update.sessionUpdate === "state_update" && update.state === "idle"),
+      ).toHaveLength(1);
+      finishSecond.release();
+      await vi.waitFor(() => expect(current.currentState()).toMatchObject({ state: "idle", stopReason: "end_turn" }));
+    } finally {
+      finishFirst.release();
+      finishSecond.release();
+    }
+  });
+
+  it("reports an unexpected EOF and launches a fresh query for the next prompt", async () => {
+    const current = open();
+    let launches = 0;
+    const models: unknown[] = [];
+    setScript(async (ctx) => {
+      const launch = ++launches;
+      models.push(ctx.options.model);
+      await ctx.promptReceived(1);
+      if (launch === 2) ctx.emit(msg.result("recovered"));
+    });
+
+    await current.prompt(prompt("first"));
+    await vi.waitFor(() => expect(current.currentState()).toMatchObject({ state: "idle", stopReason: "error" }));
+    await current.setConfigOption({ sessionId, configId: "model", type: "id", value: "model-b" });
+    await current.prompt(prompt("second"));
+    await vi.waitFor(() => expect(current.currentState()).toMatchObject({ state: "idle", stopReason: "end_turn" }));
+    expect(launches).toBe(2);
+    expect(models).toEqual([undefined, "model-b"]);
+    expect(current.configOptions().find((option) => option.configId === "model")).toMatchObject({
+      currentValue: "model-b",
+    });
+  });
+});

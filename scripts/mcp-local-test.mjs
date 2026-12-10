@@ -5,7 +5,9 @@ import { ListToolsRequestSchema, CallToolRequestSchema } from "@modelcontextprot
 const mcp = new McpServer({ name: "probe", version: "0.0.1" }, { capabilities: { tools: {} } });
 mcp.server.setRequestHandler(ListToolsRequestSchema, async () => {
   console.error("TOOLS/LIST CALLED");
-  return { tools: [{ name: "probe_ping", description: "returns pong", inputSchema: { type: "object", properties: {} } }] };
+  return {
+    tools: [{ name: "probe_ping", description: "returns pong", inputSchema: { type: "object", properties: {} } }],
+  };
 });
 mcp.server.setRequestHandler(CallToolRequestSchema, async () => {
   console.error("TOOLS/CALL CALLED");
@@ -22,13 +24,19 @@ const q = query({
     mcpServers: { probe: { type: "sdk", name: "probe", instance: mcp } },
   },
 });
-const timer = setTimeout(() => { console.error("TIMEOUT"); process.exit(2); }, 90_000);
+const timer = setTimeout(() => {
+  console.error("TIMEOUT");
+  process.exit(2);
+}, 90_000);
 for await (const m of q) {
   if (m.type === "system" && m.subtype === "init") console.error("INIT mcp_servers:", JSON.stringify(m.mcp_servers));
   if (m.type === "assistant") {
     for (const b of m.message.content ?? []) if (b.type === "text") console.log("TEXT:", b.text.slice(0, 200));
   }
-  if (m.type === "result") { console.error("RESULT", m.subtype); break; }
+  if (m.type === "result") {
+    console.error("RESULT", m.subtype);
+    break;
+  }
 }
 clearTimeout(timer);
 process.exit(0);

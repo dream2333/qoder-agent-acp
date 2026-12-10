@@ -10,15 +10,16 @@ the official `agentclientprotocol/claude-agent-acp` adapter.
 
 ## Requirements
 
-- Node.js >= 22
+- Node.js 22.18+, 24.11+, or 26+
+- [Vite+](https://viteplus.dev/guide/) for the `vp` development commands
 - A signed-in local Qoder CLI (`qodercli login`). The adapter reuses the local
   login state read-only (`qodercliAuth()`).
 
 ## Build
 
 ```sh
-npm install --ignore-scripts   # skip the SDK's worker-runtime download
-npm run build
+vp install --ignore-scripts   # skip the SDK's worker-runtime download
+vp run build                  # compile to dist/ with TypeScript 7
 ```
 
 `--ignore-scripts` is deliberate: the adapter launches the CLI installed on
@@ -37,6 +38,9 @@ Environment:
 - `QODER_ACP_PERMISSION_MODE` — `default` | `acceptEdits` | `auto` |
   `bypassPermissions` (initial permission mode; also switchable at runtime via
   the `mode` config option).
+- `QODER_ACP_DEBUG_LOG` — optional path for a private debug log. New files use
+  mode `0600`. An existing file must be a regular file with no group or other
+  permissions.
 
 ### Register in T3 Code
 
@@ -99,13 +103,20 @@ Settings → Providers → ACP Registry → add a **Local command** with
 - Audio prompt input and client-side terminals: the SDK runs its own tools
   and accepts no audio blocks.
 
-## Test
+## Checks and tests
 
 ```sh
-npx vitest run                 # scripted-query golden scenarios
-node scripts/smoke-client.mjs  # live subagent smoke against the real CLI
+vp run verify                 # run static checks and the Vitest suite
+vp check                      # formatting, syntax, lint, and TypeScript
+vp check --no-fmt --no-lint    # TypeScript only
+vp test                       # unit tests and scripted ACP scenarios
+vp run smoke                  # live subagent smoke against the real CLI
 node scripts/resume-check.mjs [sessionId]  # live replay of a persisted session
 ```
+
+TypeScript uses strict checking and treats indexed values as possibly absent.
+Oxlint rejects explicit `any` in TypeScript and unsafe use of `any` from external
+types in the adapter. The Vitest suite runs without Qoder credentials.
 
 ## Layout
 
