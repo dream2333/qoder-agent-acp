@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+: "${QODER_ACP_BIN:?Set QODER_ACP_BIN to the absolute path of bin/qoder-agent-acp}"
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+"$QODER_ACP_BIN" "$@" | python3 -u "$SCRIPT_DIR/terminal-first.py"
