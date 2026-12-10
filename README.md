@@ -64,7 +64,13 @@ Settings → Providers → ACP Registry → add a **Local command** with
 - Usage, generated titles, slash commands, compaction notices
 - AskUserQuestion → ACP elicitation forms
 - MCP-over-ACP: the client's `acp` servers bridge in-process; stdio/http
-  passthrough
+  passthrough. For T3 nightlies the bridge speaks the connection-based
+  handshake (`mcp/connect` → `connectionId` → MCP `initialize` →
+  `notifications/initialized` → requests) over the raw ACP connection,
+  because T3 answers `mcp/message` with the bare inner MCP result while the
+  npm SDK's typed layer validates a `{result}|{error}` envelope. Qoder CLI
+  exposes bridged tools through its lazy MCP meta-tools (`mcp_list` /
+  `mcp_get` / `mcp_call`).
 - Terminal auth method advertising `qodercli login`; auth-expiry detection
 
 ## Test
