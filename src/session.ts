@@ -14,7 +14,7 @@ import {
 } from "@qoder-ai/qoder-agent-sdk";
 import { pushable, type Pushable } from "it-pushable";
 import type { AnnouncedChildren } from "./child-guard.js";
-import { AUTH_REQUIRED_CODE, isAuthError } from "./auth.js";
+import { turnError } from "./service-errors.js";
 import { resolveCliPath } from "./cli-path.js";
 import { SessionConfig, type ModelParameters } from "./config-options.js";
 import { makeOnElicitation } from "./elicitation.js";
@@ -368,7 +368,7 @@ export class QoderSession {
           : {
               state: "idle",
               stopReason: "error",
-              error: { code: this.authExpired || isAuthError(failure) ? AUTH_REQUIRED_CODE : -32603, message: failure },
+              error: turnError(failure, this.authExpired),
             },
       );
     }
@@ -459,8 +459,7 @@ export class QoderSession {
         } else {
           const text =
             "errors" in message && message.errors.length > 0 ? message.errors.join("; ") : "The agent turn failed";
-          const code = this.authExpired || isAuthError(text) ? AUTH_REQUIRED_CODE : -32603;
-          this.closeTurn({ state: "idle", stopReason: "error", error: { code, message: text } });
+          this.closeTurn({ state: "idle", stopReason: "error", error: turnError(text, this.authExpired) });
         }
         break;
       }

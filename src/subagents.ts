@@ -4,6 +4,7 @@ import type { AnnouncedChildren } from "./child-guard.js";
 import { sendSessionMessage, type Emitter } from "./emitter.js";
 import { log } from "./log.js";
 import { textOf } from "./sdk-to-acp.js";
+import { turnError } from "./service-errors.js";
 
 interface Child {
   sessionId: string;
@@ -274,7 +275,7 @@ export class Subagents {
         ? {
             state: "idle",
             stopReason: "error",
-            error: { code: -32603, message: child.terminal.error ?? "Subagent failed" },
+            error: turnError(child.terminal.error ?? "Subagent failed", false),
           }
         : child.terminal.stopReason === "cancelled"
           ? { state: "idle", stopReason: "cancelled" }

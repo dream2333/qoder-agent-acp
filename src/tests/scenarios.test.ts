@@ -43,6 +43,17 @@ describe("acp scenarios", () => {
     await snapshot("text-and-thinking", output);
   });
 
+  it("gateway-timeout-failure", async () => {
+    const output = await runScenario({
+      script: async () => {
+        throw new Error(
+          'inference.remoteChat.stream failed (504): <html>\r\n<head><title>504 Gateway Time-out</title></head>\r\n<body bgcolor="white">\r\n<center><h1>504 Gateway Time-out</h1></center>\r\n<hr><center>alibaba-ga</center>\r\n</body>\r\n</html>',
+        );
+      },
+    });
+    await snapshot("gateway-timeout-failure", output);
+  });
+
   it("tool-lifecycle", async () => {
     const output = await runScenario({
       script: async (ctx) => {
