@@ -12,7 +12,10 @@ import {
 import { permissionModeId, type PermissionModeCatalog } from "./permission-modes.js";
 
 type ConfigOption = Pick<v2.SessionConfigOption, "configId" | "name" | "category"> &
-  (({ type: "select" } & v2.SessionConfigSelect) | ({ type: "boolean" } & v2.SessionConfigBoolean));
+  (
+    | ({ type: "select"; options: v2.SessionConfigSelectOption[] } & Omit<v2.SessionConfigSelect, "options">)
+    | ({ type: "boolean" } & v2.SessionConfigBoolean)
+  );
 
 export interface ModelParameters {
   contextWindow?: number;
@@ -123,17 +126,21 @@ export class SessionConfig {
     const [firstEffort] = efforts;
     if (thinking !== false && firstEffort !== undefined) {
       const richEfforts = model?.thinking_config?.enabled?.efforts;
+      const defaultEffort = model?.defaultEffort;
       const declaredDefault =
-        model?.defaultEffort ?? Object.keys(richEfforts ?? {}).find((effort) => richEfforts?.[effort]?.is_default);
+        defaultEffort !== undefined && efforts.includes(defaultEffort)
+          ? defaultEffort
+          : efforts.find((effort) => richEfforts?.[effort]?.is_default);
       options.push({
         configId: "effort",
         name: "Reasoning effort",
         category: "thought_level",
         type: "select",
-        currentValue:
-          this.effort ??
-          (declaredDefault !== undefined && efforts.includes(declaredDefault) ? declaredDefault : firstEffort),
-        options: efforts.map((e) => ({ value: e, name: e })),
+        currentValue: this.effort ?? declaredDefault ?? firstEffort,
+        options: efforts.map((effort) => {
+          const description = richEfforts?.[effort]?.description;
+          return { value: effort, name: effort, ...(description ? { description } : {}) };
+        }),
       });
     }
     const windows = contextWindows(model);
@@ -230,9 +237,7 @@ export class SessionConfig {
     }
     if (option?.type !== "select" || type !== "id" || typeof value !== "string") return false;
     const selected = configId === "mode" ? permissionModeId(value) : value;
-    const allowed = option.options.some((item) =>
-      "value" in item ? item.value === selected : item.options.some((choice) => choice.value === selected),
-    );
+    const allowed = option.options.some((item) => item.value === selected);
     if (!allowed) return false;
     if (configId === "model") {
       await query?.setModel(value);

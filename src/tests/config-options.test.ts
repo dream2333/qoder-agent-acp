@@ -81,7 +81,7 @@ describe("SessionConfig", () => {
     expect(config.options()[0]).toMatchObject({ configId: "model", currentValue: basic.value });
   });
 
-  it("keeps enabled model IDs in groups and labels models with their source and published multipliers", async () => {
+  it("labels enabled models with their Qoder source and published multipliers in catalog order", async () => {
     const config = new SessionConfig(
       [
         { ...basic, value: "disabled", isDefault: true, isEnabled: false },
@@ -97,21 +97,11 @@ describe("SessionConfig", () => {
       configId: "model",
       currentValue: "reasoning",
       options: [
-        { groupId: "default", options: [{ value: "basic", name: "Basic · system · 0×" }] },
-        {
-          groupId: "enterprise",
-          options: [
-            { value: "reasoning", name: "Reasoning · organization" },
-            { value: "legacy", name: "Legacy" },
-          ],
-        },
-        {
-          groupId: "custom",
-          options: [
-            { value: "custom", name: "Custom model · custom" },
-            { value: "user", name: "User model · user" },
-          ],
-        },
+        { value: "reasoning", name: "Reasoning · organization" },
+        { value: "basic", name: "Basic · system · 0×" },
+        { value: "legacy", name: "Legacy" },
+        { value: "custom", name: "Custom model · custom" },
+        { value: "user", name: "User model · user" },
       ],
     });
     expect(config.modelOverride()).toBe("reasoning");
@@ -132,7 +122,11 @@ describe("SessionConfig", () => {
         {
           ...reasoning,
           efforts: ["high", "off", "low"],
-          thinking_config: { disabled: {}, enabled: { is_default: false, efforts: { high: { is_default: true } } } },
+          defaultEffort: "off",
+          thinking_config: {
+            disabled: {},
+            enabled: { is_default: false, efforts: { high: { is_default: true, description: "Deep reasoning" } } },
+          },
           context_config: { "400K": { token_count: 400_000, is_default: true }, "200K": { token_count: 200_000 } },
           availableContextWindows: [400_000, 200_000, 1_000_000],
         },
@@ -152,15 +146,15 @@ describe("SessionConfig", () => {
     expect(option("thinking")).toMatchObject({ type: "boolean", currentValue: false });
     expect(option("effort")).toBeUndefined();
     expect(config.modelParameters()).toEqual({});
+    await config.applyInitial([{ configId: "thinking", type: "boolean", value: true }]);
+    expect(option("effort")).toMatchObject({
+      currentValue: "high",
+      options: [{ value: "low" }, { value: "high", description: "Deep reasoning" }],
+    });
     await config.applyInitial([
-      { configId: "thinking", type: "boolean", value: true },
       { configId: "effort", type: "id", value: "high" },
       { configId: "contextWindow", type: "id", value: "200000" },
     ]);
-    expect(option("effort")).toMatchObject({
-      currentValue: "high",
-      options: [{ value: "low" }, { value: "high" }],
-    });
     const set = (configId: string, value: string) =>
       config.set({ sessionId: "test-session", configId, type: "id", value }, undefined);
     await expect(set("contextWindow", "800000")).rejects.toMatchObject({ code: -32602 });

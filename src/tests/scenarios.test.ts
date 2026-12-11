@@ -1,7 +1,4 @@
 import { describe, expect, it, vi } from "vite-plus/test";
-import * as fs from "node:fs";
-import * as path from "node:path";
-import * as os from "node:os";
 import * as v2 from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import { account, modeCalls, modelCalls, msg, runScenario, sessionList, transcript } from "./harness.js";
 
@@ -56,6 +53,36 @@ describe("acp scenarios", () => {
       },
     });
     await snapshot("tool-lifecycle", output);
+  });
+
+  it("passes stdio and HTTP MCP servers from session/new to Qoder", async () => {
+    let servers: unknown;
+    await runScenario({
+      mcpServers: [
+        {
+          type: "stdio",
+          name: "local",
+          command: process.execPath,
+          args: ["test-server.js"],
+          env: [{ name: "MCP_TEST", value: "enabled" }],
+        },
+        {
+          type: "http",
+          name: "remote",
+          url: "https://mcp.example.test",
+          headers: [{ name: "X-Test", value: "fixture" }],
+        },
+      ],
+      script: async (ctx) => {
+        servers = ctx.options.mcpServers;
+        await ctx.promptReceived(1);
+        ctx.emit(msg.result());
+      },
+    });
+    expect(servers).toEqual({
+      local: { type: "stdio", command: process.execPath, args: ["test-server.js"], env: { MCP_TEST: "enabled" } },
+      remote: { type: "http", url: "https://mcp.example.test", headers: { "X-Test": "fixture" } },
+    });
   });
 
   it("permission-allow", async () => {
@@ -415,19 +442,14 @@ describe("acp scenarios", () => {
       {
         agentId: "agent-x",
         messages: [
-          msg.assistantText("c1", "counting", null),
-          msg.toolUse("c2", "call_bash_child", "Bash", { command: "ls" }),
-          msg.toolResult("c3", "call_bash_child", "5"),
-          msg.assistantText("c4", "5 files found"),
+          msg.assistantText("c1", "counting", "call_agent1"),
+          msg.toolUse("c2", "call_bash_child", "Bash", { command: "ls" }, "call_agent1"),
+          msg.toolResult("c3", "call_bash_child", "5", "call_agent1"),
+          msg.assistantText("c4", "5 files found", "call_agent1"),
         ],
       },
+      { agentId: "unlinked", messages: [msg.assistantText("u2", "no launch metadata")] },
     ];
-    const metaDir = path.join(os.homedir(), ".qoder", "projects", "-tmp-harness", sessionId, "subagents");
-    fs.mkdirSync(metaDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(metaDir, "agent-agent-x.meta.json"),
-      JSON.stringify({ agentType: "Explore", toolUseId: "call_agent1", description: "count" }),
-    );
     try {
       const output = await runScenario({ script: async () => {}, resume: { sessionId } });
       const lines = output
@@ -456,10 +478,6 @@ describe("acp scenarios", () => {
       expect(updates.some((u) => u.sessionUpdate === "subagent_update" && u.state?.state === "idle")).toBe(true);
       await snapshot("resume-replay", output);
     } finally {
-      fs.rmSync(path.join(os.homedir(), ".qoder", "projects", "-tmp-harness", sessionId), {
-        recursive: true,
-        force: true,
-      });
       transcript.info = undefined;
       transcript.messages = [];
       transcript.subagents = [];

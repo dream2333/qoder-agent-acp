@@ -7,6 +7,7 @@ const DISABLED_EFFORTS = new Set(["disabled", "off", "none"]);
 export function reasoningEfforts(model: ModelInfo | undefined): string[] {
   const efforts = model?.efforts ?? Object.keys(model?.thinking_config?.enabled?.efforts ?? {});
   const enabled = new Set(efforts.filter((effort) => !DISABLED_EFFORTS.has(effort)));
+  // Qoder can return the same effort levels in different orders across catalog sources.
   return [...EFFORT_ORDER.filter((effort) => enabled.delete(effort)), ...enabled];
 }
 
@@ -43,26 +44,15 @@ export function contextWindows(model: ModelInfo | undefined): Array<{ value: str
   return [...tiers].sort(([left], [right]) => left - right).map(([tokens, name]) => ({ value: String(tokens), name }));
 }
 
-export function modelChoices(models: ModelInfo[]): v2.SessionConfigSelectOptions {
-  const groups = {
-    default: { groupId: "default", name: "Default", options: new Array<v2.SessionConfigSelectOption>() },
-    enterprise: { groupId: "enterprise", name: "Enterprise", options: new Array<v2.SessionConfigSelectOption>() },
-    custom: { groupId: "custom", name: "Custom", options: new Array<v2.SessionConfigSelectOption>() },
-  };
-  for (const model of models) {
-    const enterprise =
-      model.source === "organization" || (model.source === undefined && model.serverScene === "byok_enterprise");
-    const custom = model.source === "user" || model.source === "custom";
-    const group = enterprise ? groups.enterprise : custom ? groups.custom : groups.default;
+export function modelChoices(models: ModelInfo[]): v2.SessionConfigSelectOption[] {
+  return models.map((model) => {
     const source = model.source ? ` · ${model.source}` : "";
     const factor = model.priceFactor;
     const multiplier = factor !== undefined && Number.isFinite(factor) && factor >= 0 ? ` · ${factor}×` : "";
-    group.options.push({
+    return {
       value: model.value,
       name: `${model.displayName}${source}${multiplier}`,
       ...(model.description ? { description: model.description } : {}),
-    });
-  }
-  const populated = Object.values(groups).filter(({ options }) => options.length > 0);
-  return populated.length > 1 ? populated : (populated[0]?.options ?? []);
+    };
+  });
 }

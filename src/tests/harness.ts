@@ -385,6 +385,7 @@ export interface RunOptions {
   promptBlocks?: Array<Record<string, unknown>>;
   /** Sent on session/new. */
   additionalDirectories?: string[];
+  mcpServers?: v2.McpServer[];
   /** Sent on session/new. */
   systemPrompt?: { mode: string; content: Array<Record<string, unknown>> };
   /** Skip prompting; run afterPrompt right after session/new and return. */
@@ -444,7 +445,7 @@ export async function runScenario(options: RunOptions): Promise<string> {
     });
     const created = await ctx.request(v2.methods.agent.session.new, {
       cwd: "/tmp/harness",
-      mcpServers: [],
+      mcpServers: options.mcpServers ?? [],
       ...(options.additionalDirectories ? { additionalDirectories: options.additionalDirectories } : {}),
       ...(options.systemPrompt ? { systemPrompt: options.systemPrompt as v2.SystemPrompt } : {}),
     });

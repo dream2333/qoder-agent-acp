@@ -15,14 +15,12 @@ import { log } from "./log.js";
 
 export function qoderAgentApp(readPermissionModes = discoverPermissionModes): v2.AgentApp {
   let agent!: QoderAgent;
-  const caller = new v2.McpOverAcpCaller({ clientInfo: agentInfo });
   return (
     v2
       .agent({ name: agentInfo.name })
       .onConnect((connection) => {
-        agent = new QoderAgent(connection.client, caller, readPermissionModes);
+        agent = new QoderAgent(connection.client, readPermissionModes);
       })
-      .onNotification(v2.methods.agent.mcp.message, caller.handleNotification)
       .onRequest(v2.methods.agent.initialize, ({ params }) => agent.initialize(params))
       .onRequest(v2.methods.agent.session.new, ({ params }) => agent.newSession(params))
       .onRequest(v2.methods.agent.session.prompt, ({ params, signal }) => agent.prompt(params, signal))
@@ -74,7 +72,6 @@ class QoderAgent implements Emitter {
 
   constructor(
     private readonly ctx: v2.AgentContext,
-    private readonly caller: v2.McpOverAcpCaller,
     private readonly readPermissionModes: typeof discoverPermissionModes,
   ) {
     this.account = new AccountPlane(() => {
@@ -95,7 +92,7 @@ class QoderAgent implements Emitter {
     return new QoderSession(sessionId, params.cwd, this, this.children, {
       config,
       resumeId,
-      bridge: { mcpServers: params.mcpServers, ctx: this.ctx, caller: this.caller },
+      mcpServers: params.mcpServers,
       additionalDirectories: params.additionalDirectories,
       systemPromptAppend: systemPromptAppend(params),
       onTurnEnd: () => void this.account.quotaRefresh(),
@@ -154,7 +151,7 @@ class QoderAgent implements Emitter {
         quota: {},
         providers: {},
       },
-      authMethods: qoderAuthMethods(),
+      ...(params.capabilities?.auth?.terminal ? { authMethods: qoderAuthMethods() } : {}),
     };
   }
 

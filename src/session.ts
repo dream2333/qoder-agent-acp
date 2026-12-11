@@ -18,7 +18,7 @@ import { AUTH_REQUIRED_CODE, isAuthError } from "./auth.js";
 import { resolveCliPath } from "./cli-path.js";
 import { SessionConfig, type ModelParameters } from "./config-options.js";
 import { makeOnElicitation } from "./elicitation.js";
-import { convertMcpServers, type McpBridgeDeps } from "./mcp-bridge.js";
+import { convertMcpServers } from "./mcp-bridge.js";
 import { makeCanUseTool } from "./permissions.js";
 import { PlanTracker } from "./plans.js";
 import { SessionReports } from "./reports.js";
@@ -32,7 +32,7 @@ import { log } from "./log.js";
 interface SessionOptions {
   config?: SessionConfig;
   resumeId?: string;
-  bridge?: Pick<McpBridgeDeps, "ctx" | "caller"> & { mcpServers?: v2.McpServer[] };
+  mcpServers?: v2.McpServer[];
   additionalDirectories?: string[];
   systemPromptAppend?: string;
   onTurnEnd?: () => void;
@@ -46,7 +46,6 @@ interface ActiveQuery {
   input: Pushable<SDKUserMessage>;
   model: string | undefined;
   modelParameters: ModelParameters;
-  mcpDisposers: Array<() => Promise<void>>;
 }
 
 function promptImages(blocks: v2.ContentBlock[]): SDKContentBlock[] {
@@ -165,14 +164,8 @@ export class QoderSession {
     this.active = undefined;
     run.input.end();
     this.stopping = Promise.resolve()
-      .then(async () => {
-        await Promise.allSettled([
-          Promise.resolve()
-            .then(() => run.query.close())
-            .catch((error) => log("query close failed", error)),
-          ...run.mcpDisposers.map((dispose) => Promise.resolve().then(dispose)),
-        ]);
-      })
+      .then(() => run.query.close())
+      .catch((error) => log("query close failed", error))
       .finally(() => {
         this.stopping = undefined;
         this.startNextPrompt();
@@ -276,7 +269,7 @@ export class QoderSession {
       ...(thinking !== undefined ? { thinking: thinking ? "enabled" : "disabled" } : {}),
       ...(effort !== undefined ? { "reasoning-effort": effort } : {}),
     };
-    const { bridge, resumeId, systemPromptAppend } = this.settings;
+    const { mcpServers, resumeId, systemPromptAppend } = this.settings;
     const options: Options = {
       auth: qodercliAuth(),
       transport: ProcessTransport.default,
@@ -287,6 +280,7 @@ export class QoderSession {
       ...(model ? { model } : {}),
       includePartialMessages: true,
       includeShellProgress: true,
+      mcpServers: convertMcpServers(mcpServers),
       ...(this.additionalDirectories?.length ? { additionalDirectories: this.additionalDirectories } : {}),
       ...(systemPromptAppend
         ? {
@@ -313,16 +307,6 @@ export class QoderSession {
         this.settings.onAuthExpired?.();
       },
     };
-    const mcpDisposers: ActiveQuery["mcpDisposers"] = [];
-    if (bridge) {
-      const deps: McpBridgeDeps = {
-        ctx: bridge.ctx,
-        caller: bridge.caller,
-        sessionId: this.sessionId,
-        disposers: mcpDisposers,
-      };
-      options.mcpServers = convertMcpServers(bridge.mcpServers, deps);
-    }
     const cliPath = resolveCliPath();
     if (cliPath) options.pathToQoderCLIExecutable = cliPath;
     log(
@@ -337,7 +321,7 @@ export class QoderSession {
       "mcp:",
       Object.keys(options.mcpServers ?? {}),
     );
-    const run = { query: query({ prompt: input, options }), input, model, modelParameters, mcpDisposers };
+    const run = { query: query({ prompt: input, options }), input, model, modelParameters };
     this.active = run;
     this.authExpired = false;
     this.subagents.cancelTask = (taskId) => {

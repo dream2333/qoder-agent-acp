@@ -1,5 +1,3 @@
-import * as fs from "node:fs";
-import * as path from "node:path";
 import { getSessionMessages, getSubagentMessages, listSubagents, type SessionMessage } from "@qoder-ai/qoder-agent-sdk";
 import type { SDKAssistantMessage, SDKUserMessage } from "@qoder-ai/qoder-agent-sdk";
 import { mapMessage } from "./sdk-to-acp.js";
@@ -7,34 +5,9 @@ import { ShellTerminals } from "./shell-terminals.js";
 import { sendSessionMessage, type Emitter } from "./emitter.js";
 import { log } from "./log.js";
 
-interface SubagentMeta {
+interface SavedSubagent {
   agentId: string;
-  toolUseId?: string;
-  description?: string;
-  prompt?: string;
-}
-
-function projectDir(cwd: string): string {
-  const home = process.env.QODER_CLI_HOME ?? path.join(process.env.HOME ?? "", ".qoder");
-  return path.join(home, "projects", cwd.replace(/\//g, "-"));
-}
-
-function readSubagentMeta(sessionId: string, cwd: string, agentIds: string[]): SubagentMeta[] {
-  const dir = path.join(projectDir(cwd), sessionId, "subagents");
-  return agentIds.map((agentId) => {
-    const meta: SubagentMeta = { agentId };
-    try {
-      const raw = JSON.parse(fs.readFileSync(path.join(dir, `agent-${agentId}.meta.json`), "utf8")) as {
-        toolUseId?: string;
-        description?: string;
-      };
-      meta.toolUseId = raw.toolUseId;
-      meta.description = raw.description;
-    } catch {
-      // no metadata: the child stays unlinked
-    }
-    return meta;
-  });
+  messages: SessionMessage[];
 }
 
 function asSdkMessage(message: SessionMessage): SDKAssistantMessage | SDKUserMessage {
@@ -72,31 +45,35 @@ export async function replaySession(deps: {
   const { sessionId, cwd, emitter } = deps;
   const messages = await getSessionMessages(sessionId, { dir: cwd, view: "historical" });
   const agentIds = await listSubagents(sessionId, { dir: cwd }).catch(() => [] as string[]);
-  const metas = readSubagentMeta(sessionId, cwd, agentIds);
-  const byLaunch = new Map<string, SubagentMeta>();
-  for (const meta of metas) {
-    if (meta.toolUseId) byLaunch.set(meta.toolUseId, meta);
+  const byLaunch = new Map<string, SavedSubagent>();
+  for (const agentId of agentIds) {
+    const childMessages = await getSubagentMessages(sessionId, agentId, { dir: cwd }).catch(
+      () => [] as SessionMessage[],
+    );
+    const launch = childMessages.find(
+      ({ parent_tool_use_id, parent_agent_id }) => parent_tool_use_id && !parent_agent_id,
+    );
+    if (launch?.parent_tool_use_id) byLaunch.set(launch.parent_tool_use_id, { agentId, messages: childMessages });
   }
   const emitted = new Set<string>();
   const shell = new ShellTerminals();
-  const replayed = new Set<string>();
+  let replayed = 0;
 
-  const replayChild = async (meta: SubagentMeta): Promise<void> => {
-    if (!meta.toolUseId || replayed.has(meta.agentId)) return;
-    replayed.add(meta.agentId);
-    const childSessionId = `replay-${meta.agentId}`;
+  const replayChild = (
+    { agentId, messages: childMessages }: SavedSubagent,
+    toolUseId: string,
+    input: unknown,
+  ): void => {
+    const { prompt, description } = (input ?? {}) as { prompt?: unknown; description?: unknown };
+    const childSessionId = `replay-${agentId}`;
     deps.children?.add(childSessionId, sessionId);
-    const childMessages = await getSubagentMessages(sessionId, meta.agentId, { dir: cwd }).catch(
-      () => [] as SessionMessage[],
-    );
-    const title = meta.description ?? "Subagent";
     emitter.send(sessionId, {
       sessionUpdate: "subagent_update",
       sessionId: childSessionId,
-      title,
+      title: typeof description === "string" ? description : "Subagent",
       state: { state: "running" },
     });
-    if (meta.prompt) sendSessionMessage(emitter, sessionId, childSessionId, meta.toolUseId, meta.prompt);
+    if (typeof prompt === "string" && prompt) sendSessionMessage(emitter, sessionId, childSessionId, toolUseId, prompt);
     const childEmitted = new Set<string>();
     const childShell = new ShellTerminals();
     for (const message of childMessages) {
@@ -105,7 +82,7 @@ export async function replaySession(deps: {
       }
     }
     const reply = lastAssistantText(childMessages);
-    if (reply) sendSessionMessage(emitter, childSessionId, sessionId, `${meta.toolUseId}:reply`, reply);
+    if (reply) sendSessionMessage(emitter, childSessionId, sessionId, `${toolUseId}:reply`, reply);
     emitter.send(sessionId, {
       sessionUpdate: "subagent_update",
       sessionId: childSessionId,
@@ -125,15 +102,14 @@ export async function replaySession(deps: {
       for (const raw of content) {
         const block = raw as Record<string, unknown>;
         if (block.type !== "tool_use" || typeof block.id !== "string") continue;
-        const meta = byLaunch.get(block.id);
-        if (!meta) continue;
-        const input = (block.input ?? {}) as Record<string, unknown>;
-        meta.prompt ??= typeof input.prompt === "string" ? input.prompt : undefined;
-        meta.description ??= typeof input.description === "string" ? input.description : undefined;
-        await replayChild(meta);
+        const child = byLaunch.get(block.id);
+        if (!child) continue;
+        byLaunch.delete(block.id);
+        replayChild(child, block.id, block.input);
+        replayed++;
       }
     }
   }
   // Subagents whose launch the main transcript does not record stay unexposed.
-  log("replay done", sessionId, messages.length, "messages,", replayed.size, "subagents");
+  log("replay done", sessionId, messages.length, "messages,", replayed, "subagents");
 }

@@ -78,11 +78,11 @@ export async function runClient(
   }
 }
 
-export async function initialize(request, name) {
+export async function initialize(request, name, capabilities = {}) {
   const result = await request("initialize", {
     protocolVersion: 2,
     info: { name, version: "0.1.0" },
-    capabilities: {},
+    capabilities,
   });
   if (result.protocolVersion !== 2 || result.info?.name !== "qoder-agent-acp") {
     throw new Error("Expected a Qoder ACP v2 initialize response");
