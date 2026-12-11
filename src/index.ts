@@ -4,6 +4,7 @@ import { shutdownDaemon } from "@qoder-ai/qoder-agent-sdk";
 import { qoderAgentApp } from "./agent.js";
 import { QODER_LOGIN_ARG, runTerminalLogin } from "./auth.js";
 import { log } from "./log.js";
+import { qoderV1CompatApp } from "./v1-compat.js";
 
 if (process.argv.slice(2).at(-1) === QODER_LOGIN_ARG) process.exit(runTerminalLogin());
 
@@ -22,7 +23,11 @@ const input = new ReadableStream<Uint8Array>({
 const output = Writable.toWeb(process.stdout);
 
 const app = qoderAgentApp();
-const connection = v2.agentProtocolRouter().withV2(app).connect(v2.ndJsonStream(output, input));
+const connection = v2
+  .agentProtocolRouter()
+  .withV1(qoderV1CompatApp())
+  .withV2(app)
+  .connect(v2.ndJsonStream(output, input));
 
 let closing = false;
 const shutdown = (exitCode = 0) => {

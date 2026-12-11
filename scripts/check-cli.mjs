@@ -33,7 +33,41 @@ try {
     if (login.error) throw login.error;
     assert.equal(login.status, 17, login.stderr);
     assert.equal(login.stdout, "mock login output\n");
+    // The ACP registry validator probes with a v1 handshake over stdio.
+    const probe = spawnSync(process.execPath, [entry], {
+      cwd,
+      input:
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: {
+            protocolVersion: 1,
+            clientInfo: { name: "ACP Registry Validator", version: "1.0.0" },
+            clientCapabilities: {
+              terminal: true,
+              fs: { readTextFile: true, writeTextFile: true },
+              _meta: { terminal_output: true, "terminal-auth": true },
+            },
+          },
+        }) + "\n",
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    if (probe.error) throw probe.error;
+    const response = JSON.parse(probe.stdout.split("\n")[0]);
+    assert.equal(response.result?.protocolVersion, 1, probe.stderr);
+    assert.deepEqual(response.result?.authMethods, [
+      {
+        type: "terminal",
+        id: "qoder-login",
+        name: "Sign in to Qoder",
+        description: "Run the login command in a terminal, then retry.",
+        args: ["login"],
+      },
+    ]);
     console.log(`PASS - ${launcher} initializes ACP v2 and forwards terminal login outside the repository`);
+    console.log(`PASS - ${launcher} answers the registry validator's v1 probe with terminal auth`);
   }
 } finally {
   rmSync(cwd, { recursive: true, force: true });
