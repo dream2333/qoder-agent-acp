@@ -1,15 +1,28 @@
 {
   "name": "qoder-agent-acp",
-  "version": "0.2.2",
-  "private": true,
+  "version": "0.2.3",
   "description": "Unofficial ACP v2 adapter for the Qoder Agent SDK",
+  "keywords": [
+    "acp",
+    "agent-client-protocol",
+    "qoder",
+    "agent"
+  ],
   "type": "module",
+  "files": [
+    "bin",
+    "dist",
+    "!dist/tests",
+    "!dist/**/*.map",
+    "README.en.md"
+  ],
   "bin": {
     "claude-agent-acp": "bin/claude-agent-acp",
     "qoder-agent-acp": "bin/qoder-agent-acp"
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
+    "prepublishOnly": "npm run build",
     "verify": "npm run check && npm test",
     "start": "node dist/index.js",
     "smoke": "node scripts/smoke-client.mjs",
