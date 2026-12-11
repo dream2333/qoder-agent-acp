@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type * as v2 from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import type { AnnouncedChildren } from "./child-guard.js";
 import { sendSessionMessage, type Emitter } from "./emitter.js";
@@ -22,6 +23,8 @@ interface Child {
   replyText?: string;
   resultArrived: boolean;
   finished: boolean;
+  state: v2.StateUpdate;
+  terminals: v2.BackgroundWork[];
   buffer: v2.SessionUpdate[];
 }
 
@@ -88,6 +91,8 @@ export class Subagents {
         promptSent: false,
         resultArrived: false,
         finished: false,
+        state: { state: "running" },
+        terminals: [],
         buffer: [],
       };
       this.byTask.set(message.task_id, child);
@@ -111,7 +116,9 @@ export class Subagents {
     this.maybeAnnounce(child);
   }
 
-  handleTaskUpdated(message: { task_id: string; patch?: { status?: string } }): void {
+  handleTaskUpdated(message: { task_id: string; patch?: { status?: string; is_backgrounded?: boolean } }): void {
+    const child = this.byTask.get(message.task_id);
+    if (child && message.patch?.is_backgrounded) child.background = true;
     const status = message.patch?.status;
     if (!status) return;
     if (status === "completed") this.setTerminal(message.task_id, "end_turn");
@@ -140,17 +147,20 @@ export class Subagents {
   }
 
   /** The Agent tool_result on the parent carries the child's answer. */
-  handleLaunchResult(launchId: string, content: unknown, failed: boolean): void {
+  handleLaunchResult(launchId: string, content: unknown, failed: boolean, result: unknown): void {
     const child = this.byLaunch.get(launchId);
     if (!child) {
       this.pendingLaunches.delete(launchId);
       return;
     }
     const text = textOf(content);
+    if (result && typeof result === "object" && "status" in result && result.status === "async_launched") {
+      child.background = true;
+    }
     child.replyText = text;
     child.resultArrived = true;
     if (failed && !child.terminal) child.terminal = { stopReason: "error", error: text };
-    if (child.background && child.announced && !child.finished) {
+    if (child.background && child.announced && !child.finished && !child.terminal) {
       // A background launch settles its call at once; the child keeps working.
       this.emitter.send(this.rootSessionId, {
         sessionUpdate: "tool_call_update",
@@ -180,12 +190,30 @@ export class Subagents {
   }
 
   private reportState(child: Child, state: v2.StateUpdate): void {
+    child.state = state;
+    const snapshot = { ...state, background: child.terminals };
     this.emitter.send(this.rootSessionId, {
       sessionUpdate: "subagent_update",
       sessionId: child.sessionId,
-      state,
+      state: snapshot,
     });
-    this.emitter.send(child.sessionId, { sessionUpdate: "state_update", ...state });
+    this.emitter.send(child.sessionId, { sessionUpdate: "state_update", ...snapshot });
+  }
+
+  syncBackground(terminalsFor: (launchId: string) => v2.BackgroundWork[]): v2.BackgroundWork[] {
+    const background: v2.BackgroundWork[] = [];
+    for (const child of this.bySession.values()) {
+      if (!child.announced || !child.launchId) continue;
+      const terminals = terminalsFor(child.launchId);
+      if (!isDeepStrictEqual(terminals, child.terminals)) {
+        child.terminals = terminals;
+        this.reportState(child, child.state);
+      }
+      if ((child.background && !child.finished) || (child.finished && terminals.length > 0)) {
+        background.push({ type: "subagent", sessionId: child.sessionId });
+      }
+    }
+    return background;
   }
 
   async cancelChild(sessionId: string): Promise<void> {
@@ -206,9 +234,9 @@ export class Subagents {
   cancelTask: ((taskId: string) => void) | undefined;
 
   /** A cancelled parent turn ends every foreground child that has not finished. */
-  cancelUnfinished(): void {
+  cancelUnfinished({ includeBackground = false } = {}): void {
     for (const child of this.bySession.values()) {
-      if (child.finished || !child.announced || child.background) continue;
+      if (child.finished || !child.announced || (child.background && !includeBackground)) continue;
       child.terminal ??= { stopReason: "cancelled" };
       child.resultArrived = true;
       this.maybeFinish(child);
@@ -229,7 +257,7 @@ export class Subagents {
       title,
       description: child.description ?? null,
       capabilities: { cancel: {} },
-      state: { state: "running" },
+      state: { ...child.state, background: child.terminals },
     });
     this.children.add(child.sessionId, this.rootSessionId);
     // The launch tool call becomes cancellable once its task is known.
@@ -238,7 +266,7 @@ export class Subagents {
       toolCallId: child.launchId,
       capabilities: { cancel: {} },
     });
-    this.emitter.send(child.sessionId, { sessionUpdate: "state_update", state: "running" });
+    this.emitter.send(child.sessionId, { sessionUpdate: "state_update", ...child.state, background: child.terminals });
     this.sendLaunchPrompt(child);
     for (const update of child.buffer.splice(0)) this.emitter.send(child.sessionId, update);
     this.maybeFinish(child);
@@ -280,12 +308,7 @@ export class Subagents {
         : child.terminal.stopReason === "cancelled"
           ? { state: "idle", stopReason: "cancelled" }
           : { state: "idle", stopReason: "end_turn" };
-    this.emitter.send(this.rootSessionId, {
-      sessionUpdate: "subagent_update",
-      sessionId: child.sessionId,
-      state: idle,
-    });
-    this.emitter.send(child.sessionId, { sessionUpdate: "state_update", ...idle });
+    this.reportState(child, idle);
     this.emitter.send(this.rootSessionId, {
       sessionUpdate: "tool_call_update",
       toolCallId: child.launchId,

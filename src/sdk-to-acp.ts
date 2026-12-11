@@ -103,6 +103,7 @@ export function mapMessage(
     const block = raw as Record<string, unknown>;
     const type = block.type;
     if (type === "text" && typeof block.text === "string" && block.text.length > 0) {
+      if (message.type === "user" && message.origin?.kind === "task-notification") continue;
       const text =
         message.type === "assistant" ? (ledger?.unstreamedText("text", block.text) ?? block.text) : block.text;
       if (!text) continue;
@@ -127,7 +128,10 @@ export function mapMessage(
     } else if (type === "tool_use" && typeof block.id === "string" && typeof block.name === "string") {
       const input = (block.input ?? {}) as Record<string, unknown>;
       if (isSuppressed?.(block.id)) continue;
-      const terminal = block.name === "Bash" ? shell?.noteCall(block.id, input.command, updates) : undefined;
+      const terminal =
+        block.name === "Bash"
+          ? shell?.noteCall(block.id, input.command, updates, message.parent_tool_use_id ?? undefined)
+          : undefined;
       const body = terminal ? { content: [{ type: "terminal" as const, ...terminal }] } : {};
       if (emitted.has(block.id)) {
         if (terminal) updates.push({ sessionUpdate: "tool_call_update", toolCallId: block.id, ...body });

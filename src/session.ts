@@ -98,7 +98,7 @@ export class QoderSession {
   private authExpired = false;
   private hasStarted = false;
   private pendingRestart = false;
-  private lastState: v2.StateUpdate = { state: "idle" };
+  private lastState: v2.StateUpdate = { state: "idle", background: [] };
   private readonly shell = new ShellTerminals();
 
   readonly additionalDirectories: string[] | undefined;
@@ -123,6 +123,25 @@ export class QoderSession {
 
   currentState(): v2.StateUpdate {
     return this.lastState;
+  }
+
+  private publishState(state: v2.StateUpdate = this.lastState): void {
+    const children = this.subagents.syncBackground((launchId) => this.shell.background(launchId));
+    const snapshot = { ...state, background: [...this.shell.background(), ...children] };
+    if (isDeepStrictEqual(snapshot, this.lastState)) return;
+    this.lastState = snapshot;
+    this.emitter.send(this.sessionId, { sessionUpdate: "state_update", ...snapshot });
+  }
+
+  private startTurn(): void {
+    if (this.lastState.state !== "idle") return;
+    this.cancelled = false;
+    this.publishState({ state: "running" });
+  }
+
+  private sendToolUpdate(update: v2.SessionUpdate, parent?: string | null): void {
+    if (parent) this.subagents.routeChildUpdate(parent, update);
+    else this.emitter.send(this.sessionId, update);
   }
 
   configOptions(): v2.SessionConfigOption[] {
@@ -167,6 +186,9 @@ export class QoderSession {
       .then(() => run.query.close())
       .catch((error) => log("query close failed", error))
       .finally(() => {
+        for (const { parent, update } of this.shell.closeBackground()) this.sendToolUpdate(update, parent);
+        this.subagents.cancelUnfinished({ includeBackground: true });
+        this.publishState();
         this.stopping = undefined;
         this.startNextPrompt();
       });
@@ -213,10 +235,8 @@ export class QoderSession {
       content: params.prompt,
     });
     const run = this.ensureQuery();
-    this.cancelled = false;
     this.reports.promptStarted(text);
-    this.lastState = { state: "running" };
-    this.emitter.send(this.sessionId, { sessionUpdate: "state_update", state: "running" });
+    this.startTurn();
     run.input.push({
       type: "user",
       message: { role: "user", content },
@@ -353,7 +373,7 @@ export class QoderSession {
       for await (const message of run.query) {
         if (this.active !== run) return;
         this.hasStarted = true;
-        this.handle(message);
+        await this.handle(message);
       }
     } catch (error) {
       log("query pump failed", error);
@@ -374,12 +394,13 @@ export class QoderSession {
     }
   }
 
-  private handle(message: SDKMessage): void {
+  private async handle(message: SDKMessage): Promise<void> {
     switch (message.type) {
       case "stream_event": {
         // Child traffic is delivered by its consolidated messages; the ledger
         // only tracks the root conversation's API message ids.
         if (message.parent_tool_use_id) break;
+        this.startTurn();
         const updates = this.ledger.event(
           message.event as Record<string, unknown>,
           this.ledger.messageId() ?? message.uuid ?? this.sessionId,
@@ -390,7 +411,10 @@ export class QoderSession {
       case "assistant":
       case "user": {
         const parent = message.parent_tool_use_id;
-        if (message.type === "assistant") this.noteLaunches(message);
+        if (message.type === "assistant") {
+          if (!parent) this.startTurn();
+          this.noteLaunches(message);
+        }
         if (message.type === "user") this.noteResults(message);
         const ledger = message.type === "assistant" && !parent ? this.ledger : undefined;
         const updates = mapMessage(message, this.sessionId, this.emitted, {
@@ -415,20 +439,34 @@ export class QoderSession {
           }
           this.emitter.send(this.sessionId, update);
         }
+        this.publishState();
         break;
       }
       case "tool_progress": {
         for (const update of this.shell.progress(message)) {
-          if (message.parent_tool_use_id) this.subagents.routeChildUpdate(message.parent_tool_use_id, update);
-          else this.emitter.send(this.sessionId, update);
+          this.sendToolUpdate(update, message.parent_tool_use_id);
         }
+        if (message.tool_name === "Bash") this.publishState();
         break;
       }
       case "system": {
-        if (message.subtype === "task_started") this.subagents.handleTaskStarted(message);
-        else if (message.subtype === "task_updated") this.subagents.handleTaskUpdated(message);
-        else if (message.subtype === "task_notification") this.subagents.handleTaskNotification(message);
-        else if (message.subtype === "available_models_update") {
+        if (message.subtype === "task_started") {
+          if (message.task_type === "local_bash") this.shell.noteTask(message.task_id, message.tool_use_id);
+          else this.subagents.handleTaskStarted(message);
+          this.publishState();
+        } else if (message.subtype === "task_updated") {
+          this.subagents.handleTaskUpdated(message);
+          this.publishState();
+        } else if (message.subtype === "background_tasks_changed") {
+          for (const { parent, update } of this.shell.startBackgroundTasks(message.tasks))
+            this.sendToolUpdate(update, parent);
+          this.publishState();
+        } else if (message.subtype === "task_notification") {
+          const terminal = await this.shell.taskFinished(message);
+          if (terminal) this.sendToolUpdate(terminal.update, terminal.parent);
+          this.subagents.handleTaskNotification(message);
+          this.publishState();
+        } else if (message.subtype === "available_models_update") {
           this.config.updateModels((message as { models?: ModelInfo[] }).models ?? []);
           this.publishConfigOptions();
           void this.syncQueryOptions();
@@ -443,6 +481,7 @@ export class QoderSession {
         break;
       }
       case "result": {
+        if (this.lastState.state === "idle") break;
         this.reports.turnEnded(
           message,
           this.active?.query,
@@ -488,17 +527,21 @@ export class QoderSession {
       const block = raw as Record<string, unknown>;
       if (block.type !== "tool_result" || typeof block.tool_use_id !== "string") continue;
       this.plans.noteToolResult(block.tool_use_id, block.content);
-      this.subagents.handleLaunchResult(block.tool_use_id, block.content, block.is_error === true);
+      this.subagents.handleLaunchResult(
+        block.tool_use_id,
+        block.content,
+        block.is_error === true,
+        content.length === 1 ? message.tool_use_result : undefined,
+      );
     }
   }
 
   private closeTurn(state: v2.StateUpdate): void {
-    this.lastState = state;
     this.plans.finishTurn();
     if (state.state === "idle" && state.stopReason === "cancelled") {
       this.subagents.cancelUnfinished();
     }
-    this.emitter.send(this.sessionId, { sessionUpdate: "state_update", ...state });
+    this.publishState(state);
     this.settings.onTurnEnd?.();
     if (this.pendingRestart) {
       this.pendingRestart = false;

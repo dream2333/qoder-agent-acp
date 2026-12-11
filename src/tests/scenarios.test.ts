@@ -582,6 +582,8 @@ describe("acp scenarios", () => {
     const rootIdleIdx = updates.findIndex((u) => u.sessionUpdate === "state_update" && u.state === "idle");
     const childIdleIdx = updates.findIndex((u) => u.sessionUpdate === "subagent_update" && u.state?.state === "idle");
     expect(childIdleIdx).toBeGreaterThan(rootIdleIdx);
+    expect(updates[rootIdleIdx].background).toEqual([{ type: "subagent", sessionId: "$CHILD1" }]);
+    expect(updates.at(-1)).toMatchObject({ sessionUpdate: "state_update", state: "idle", background: [] });
     expect(updates.some((u) => u.sessionUpdate === "session_message" && u.messageId === "call_agent1:reply")).toBe(
       true,
     );
@@ -984,6 +986,82 @@ describe("acp scenarios", () => {
     expect(completed).toBeGreaterThan(-1);
     expect(exited).toBeGreaterThan(completed);
     expect(lines[exited]).toContain(Buffer.from("done").toString("base64"));
+  });
+
+  it("publishes the native Bash task across idle and clears it after the SDK completion notice", async () => {
+    const idle = Promise.withResolvers<void>();
+    const complete = Promise.withResolvers<void>();
+    const work = [{ type: "terminal", terminalId: "background-bash" }];
+    const output = await runScenario({
+      onUpdate: ({ update }) => {
+        if (
+          update.sessionUpdate === "state_update" &&
+          update.state === "idle" &&
+          Array.isArray(update.background) &&
+          update.background.length
+        ) {
+          idle.resolve();
+        }
+      },
+      afterPrompt: async (client, sessionId) => {
+        await idle.promise;
+        try {
+          const status = await client.request(v2.methods.agent.session.status, { sessionId });
+          expect(status).toMatchObject({ status: "open", state: { state: "idle", background: work } });
+        } finally {
+          complete.resolve();
+        }
+      },
+      script: async (ctx) => {
+        ctx.emit(msg.toolUse("a1", "background-bash", "Bash", { command: "long-task", run_in_background: true }));
+        ctx.emit({ ...msg.taskStarted("task-bash", "background-bash", "monitor", ""), task_type: "local_bash" });
+        ctx.emit({
+          type: "system",
+          subtype: "background_tasks_changed",
+          tasks: [{ task_id: "task-bash", task_type: "local_bash", description: "monitor" }],
+        });
+        ctx.emit(msg.toolResult("u1", "background-bash", "running in the background"));
+        ctx.emit(msg.result());
+        await complete.promise;
+        ctx.emit(msg.taskNotification("task-bash", "completed"));
+        ctx.emit(msg.taskNotification("task-bash", "completed"));
+        ctx.emit({
+          type: "user",
+          uuid: "u2",
+          parent_tool_use_id: null,
+          origin: { kind: "task-notification" },
+          message: { role: "user", content: [{ type: "text", text: "internal task notification" }] },
+        });
+        ctx.emit(msg.assistantText("a2", "The background task finished."));
+        ctx.emit(msg.result("r2"));
+      },
+    });
+    const updates = output
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line).params.update)
+      .filter(Boolean);
+    expect(updates.some((update) => update.sessionUpdate === "subagent_update")).toBe(false);
+    expect(output).not.toContain("internal task notification");
+    expect(
+      updates
+        .filter((update) => update.sessionUpdate === "state_update")
+        .map((update) => [update.state, update.background]),
+    ).toEqual([
+      ["running", []],
+      ["running", work],
+      ["idle", work],
+      ["idle", []],
+      ["running", []],
+      ["idle", []],
+    ]);
+    const exit = updates.findIndex((update) => update.sessionUpdate === "terminal_update" && update.exitStatus);
+    const empty = updates.findIndex(
+      (update) => update.sessionUpdate === "state_update" && update.state === "idle" && !update.background.length,
+    );
+    expect(exit).toBeGreaterThan(-1);
+    expect(updates[exit].exitStatus).toEqual({ exitCode: 0 });
+    expect(empty).toBeGreaterThan(exit);
   });
 
   it("plan-removed", async () => {

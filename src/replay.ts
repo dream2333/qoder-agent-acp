@@ -81,6 +81,7 @@ export async function replaySession(deps: {
         emitter.send(childSessionId, update);
       }
     }
+    for (const { update } of childShell.closeBackground()) emitter.send(childSessionId, update);
     const reply = lastAssistantText(childMessages);
     if (reply) sendSessionMessage(emitter, childSessionId, sessionId, `${toolUseId}:reply`, reply);
     emitter.send(sessionId, {
@@ -110,6 +111,7 @@ export async function replaySession(deps: {
       }
     }
   }
+  for (const { update } of shell.closeBackground()) emitter.send(sessionId, update);
   // Subagents whose launch the main transcript does not record stay unexposed.
   log("replay done", sessionId, messages.length, "messages,", replayed, "subagents");
 }
