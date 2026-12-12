@@ -50,7 +50,7 @@ The adapter targets ACP v2 clients. v1 clients only complete the initialization 
 git clone https://github.com/dream2333/qoder-agent-acp.git
 cd qoder-agent-acp
 npm ci --ignore-scripts
-npm run verify     # Vite+ formatting, lint, type checks, and Vitest
+npm run verify     # Formatting, lint, type checks, Vitest, and release tests
 npm run build      # Compile the adapter with TypeScript 7
 npm run check:cli  # Exercise both launchers over ACP stdio
 ```
@@ -74,6 +74,23 @@ npm run smoke:resume -- <session-id> <original-workspace>
 | `src/tests/`, `scripts/`                                   | Credential-free regression tests and manual ACP smoke scripts    |
 
 Inspired by [Claude Agent ACP](https://github.com/agentclientprotocol/claude-agent-acp). This project is independent of Qoder and T3 Code.
+
+## Releasing
+
+The [Release workflow](https://github.com/dream2333/qoder-agent-acp/actions/workflows/release.yml) runs the Node.js 22, 24, and 26 tests on every push to `master`. An unchanged version runs checks only. To release a stable version, run these commands on `master`, replacing `patch` with `minor` or `major` as needed.
+
+```sh
+npm version patch --no-git-tag-version
+git add package.json package-lock.json
+git commit -m "Release v$(node -p 'require("./package.json").version')"
+git push origin master
+```
+
+CI checks the version increase and lockfile, builds one `.tgz`, and tests a fresh install. It creates the `vX.Y.Z` tag and a GitHub Release with a commit summary, then publishes the same archive to npm via OIDC. Finally, CI checks both public downloads against the build, installs npm's `latest`, and tests both launchers.
+
+- **Before the first release**, use npm [Trusted Publishing](https://docs.npmjs.com/trusted-publishers/) to allow GitHub repository `dream2333/qoder-agent-acp`, workflow file `release.yml`, and environment `npm` to publish. Restrict the GitHub `npm` environment to `master`. No npm token is needed.
+- **For a dry run**, choose `master` under Actions → Release → Run workflow to run checks, pack, and test installation without publishing.
+- **To retry**, select Re-run failed jobs on the original push run. The workflow stops if a tag points to another commit or a file has a different digest. It leaves existing releases intact.
 
 ## License
 

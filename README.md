@@ -50,7 +50,7 @@ npm install -g qoder-agent-acp
 git clone https://github.com/dream2333/qoder-agent-acp.git
 cd qoder-agent-acp
 npm ci --ignore-scripts
-npm run verify     # Vite+ 格式化、lint、类型检查和 Vitest
+npm run verify     # 格式、lint、类型检查、Vitest 和发布脚本测试
 npm run build      # 用 TypeScript 7 编译适配器
 npm run check:cli  # 通过 ACP stdio 验证两个启动器
 ```
@@ -74,6 +74,23 @@ npm run smoke:resume -- <session-id> <original-workspace>
 | `src/tests/`, `scripts/`                                   | 无凭据回归测试与手动 ACP 冒烟脚本        |
 
 灵感来自 [Claude Agent ACP](https://github.com/agentclientprotocol/claude-agent-acp)。本项目独立于 Qoder 和 T3 Code。
+
+## 发布
+
+[Release 工作流](https://github.com/dream2333/qoder-agent-acp/actions/workflows/release.yml) 在每次推送到 `master` 时运行 Node.js 22、24、26 测试。版本号不变时只做检查。要发布稳定版，请在 `master` 上执行以下命令，按需将 `patch` 换为 `minor` 或 `major`。
+
+```sh
+npm version patch --no-git-tag-version
+git add package.json package-lock.json
+git commit -m "Release v$(node -p 'require("./package.json").version')"
+git push origin master
+```
+
+CI 确认版本号递增且与锁文件一致后，构建并打包一次。试装通过后，CI 创建 `vX.Y.Z` 标签和带提交记录的 GitHub Release，并通过 OIDC 将同一份 `.tgz` 发布到 npm。最后，CI 核对两处公开下载的校验值，安装 npm 的 `latest` 并验证两个启动器。
+
+- **首次配置时**，在 npm 的 [Trusted Publishing](https://docs.npmjs.com/trusted-publishers/) 中授权 GitHub 仓库 `dream2333/qoder-agent-acp`、工作流文件 `release.yml` 和环境 `npm` 发布包。GitHub 的 `npm` 环境仅允许 `master`，无需配置 npm 令牌。
+- **演练时**，在 Actions → Release → Run workflow 选择 `master`，只运行测试、打包和试装。
+- **重试时**，在原始推送的运行记录中选择 Re-run failed jobs。如果已有标签指向其他提交，或同名文件的校验值不同，流程会停止，保留已有内容。
 
 ## 许可证
 

@@ -23,7 +23,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "prepublishOnly": "npm run build",
-    "verify": "npm run check && npm test",
+    "verify": "npm run check && npm test && node --test scripts/release.test.mjs",
     "start": "node dist/index.js",
     "smoke": "node scripts/smoke-client.mjs",
     "test": "vp test",

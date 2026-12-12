@@ -2,18 +2,20 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import manifest from "../package.json" with { type: "json" };
 import { initialize, runClient } from "./acp-client.mjs";
 
+const bin = process.argv[2] ? resolve(process.argv[2]) : fileURLToPath(new URL("../bin/", import.meta.url));
 const cwd = mkdtempSync(join(tmpdir(), "qoder-acp-cli-"));
+const client = { cwd, launcher: join(bin, "qoder-agent-acp") };
 try {
-  const result = await runClient({ cwd }, (request) => initialize(request, "check-cli"));
+  const result = await runClient(client, (request) => initialize(request, "check-cli"));
   assert.equal(result.authMethods, undefined);
   if (process.platform !== "win32") {
     for (const shutdownSignal of ["SIGINT", "SIGTERM"]) {
-      await runClient({ cwd, shutdownSignal }, (request) => initialize(request, "check-cli"));
+      await runClient({ ...client, shutdownSignal }, (request) => initialize(request, "check-cli"));
       console.log(`PASS - clean exit on ${shutdownSignal}`);
     }
   }
@@ -22,13 +24,13 @@ try {
     "process.stdout.write(require('node:fs').readFileSync(0)); process.exitCode = 17;\n",
   );
   for (const launcher of ["qoder-agent-acp", "claude-agent-acp"]) {
-    const result = await runClient({ launcher, cwd }, (request) =>
+    const entry = join(bin, launcher);
+    const result = await runClient({ launcher: entry, cwd }, (request) =>
       initialize(request, "check-cli", { auth: { terminal: {} } }),
     );
     assert.equal(result.info?.version, manifest.version);
     const auth = result.authMethods?.find((method) => method.type === "terminal");
     assert.deepEqual(auth?.args, ["login"]);
-    const entry = fileURLToPath(new URL(`../bin/${launcher}`, import.meta.url));
     const login = spawnSync(process.execPath, [entry, ...auth.args], {
       cwd,
       env: { ...process.env, QODERCLI_PATH: process.execPath },
@@ -63,6 +65,7 @@ try {
     if (probe.error) throw probe.error;
     const response = JSON.parse(probe.stdout.split("\n")[0]);
     assert.equal(response.result?.protocolVersion, 1, probe.stderr);
+    assert.equal(response.result?.agentInfo?.version, manifest.version);
     assert.deepEqual(response.result?.authMethods, [
       {
         type: "terminal",

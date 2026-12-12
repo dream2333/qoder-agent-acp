@@ -1,0 +1,120 @@
+name: Release
+
+on:
+  push:
+    branches: [master]
+  # Manual runs exercise packaging without publishing anything.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  queue: max
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  package:
+    needs: ci
+    if: github.repository == 'dream2333/qoder-agent-acp' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      publish: ${{ steps.plan.outputs.publish }}
+      sha256: ${{ steps.pack.outputs.sha256 }}
+      artifact: ${{ steps.pack.outputs.artifact }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 26
+      - name: Check the version against the previous master tip
+        id: plan
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: node scripts/release.mjs plan
+      - name: Build, pack, and test the installed archive
+        id: pack
+        if: steps.plan.outputs.pack == 'true'
+        run: |
+          npm ci --ignore-scripts
+          npm run build
+          node scripts/release.mjs pack
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.plan.outputs.pack == 'true'
+        with:
+          name: ${{ steps.pack.outputs.artifact }}
+          path: ${{ steps.pack.outputs.file }}
+          if-no-files-found: error
+          compression-level: 0
+
+  github:
+    needs: package
+    if: needs.package.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 26
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.package.outputs.artifact }}
+      - name: Create the exact tag and GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA256: ${{ needs.package.outputs.sha256 }}
+        run: node scripts/release.mjs github
+
+  npm:
+    needs: [package, github]
+    if: needs.package.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.package.outputs.artifact }}
+      - name: Publish the same archive via npm trusted publishing
+        env:
+          EXPECTED_SHA256: ${{ needs.package.outputs.sha256 }}
+        run: node scripts/release.mjs npm
+
+  verify-public:
+    needs: [package, npm]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 26
+      - name: Verify npm latest, both downloads, and both installed launchers
+        env:
+          EXPECTED_SHA256: ${{ needs.package.outputs.sha256 }}
+        run: node scripts/release.mjs verify

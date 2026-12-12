@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { isAbsolute } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
@@ -6,7 +7,7 @@ export async function runClient(
   { launcher = "qoder-agent-acp", timeoutMs = 30_000, cwd, onUpdate, allowTools = false, shutdownSignal },
   run,
 ) {
-  const entry = fileURLToPath(new URL(`../bin/${launcher}`, import.meta.url));
+  const entry = isAbsolute(launcher) ? launcher : fileURLToPath(new URL(`../bin/${launcher}`, import.meta.url));
   const [command, args] = process.platform === "win32" ? [process.execPath, [entry]] : [entry, []];
   const child = spawn(command, args, {
     cwd,
