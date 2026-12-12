@@ -1,6 +1,5 @@
 import { Writable } from "node:stream";
 import * as v2 from "@agentclientprotocol/sdk/experimental/v2";
-import { shutdownDaemon } from "@qoder-ai/qoder-agent-sdk";
 import { qoderAgentApp } from "./agent.js";
 import { QODER_LOGIN_ARG, runTerminalLogin } from "./auth.js";
 import { log } from "./log.js";
@@ -33,9 +32,11 @@ let closing = false;
 const shutdown = (exitCode = 0) => {
   if (closing) return;
   closing = true;
+  process.stdin.pause();
   const deadline = setTimeout(() => process.exit(exitCode), 1_500).unref();
-  void shutdownDaemon()
-    .catch((error) => log("SDK daemon shutdown failed", error))
+  void app
+    .shutdown()
+    .catch((error) => log("agent shutdown failed", error))
     .finally(() => {
       clearTimeout(deadline);
       process.exit(exitCode);
@@ -43,9 +44,11 @@ const shutdown = (exitCode = 0) => {
 };
 process.on("SIGINT", () => shutdown());
 process.on("SIGTERM", () => shutdown());
-process.stdin.on("end", () => shutdown());
-
-connection.closed.catch((error) => {
-  log("connection closed with error", error);
-  shutdown(1);
-});
+process.stdin.on("error", () => shutdown(1));
+void connection.closed.then(
+  () => shutdown(),
+  (error) => {
+    log("connection closed with error", error);
+    shutdown(1);
+  },
+);

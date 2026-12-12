@@ -11,6 +11,12 @@ const cwd = mkdtempSync(join(tmpdir(), "qoder-acp-cli-"));
 try {
   const result = await runClient({ cwd }, (request) => initialize(request, "check-cli"));
   assert.equal(result.authMethods, undefined);
+  if (process.platform !== "win32") {
+    for (const shutdownSignal of ["SIGINT", "SIGTERM"]) {
+      await runClient({ cwd, shutdownSignal }, (request) => initialize(request, "check-cli"));
+      console.log(`PASS - clean exit on ${shutdownSignal}`);
+    }
+  }
   writeFileSync(
     join(cwd, "login"),
     "process.stdout.write(require('node:fs').readFileSync(0)); process.exitCode = 17;\n",

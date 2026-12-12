@@ -3,7 +3,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
 export async function runClient(
-  { launcher = "qoder-agent-acp", timeoutMs = 30_000, cwd, onUpdate, allowTools = false },
+  { launcher = "qoder-agent-acp", timeoutMs = 30_000, cwd, onUpdate, allowTools = false, shutdownSignal },
   run,
 ) {
   const entry = fileURLToPath(new URL(`../bin/${launcher}`, import.meta.url));
@@ -18,7 +18,7 @@ export async function runClient(
   let nextId = 1;
   const { promise: stopped, reject: fail } = Promise.withResolvers();
   const timer = setTimeout(() => fail(new Error(`ACP client timed out after ${timeoutMs} ms`)), timeoutMs);
-  const closed = new Promise((resolve) => child.once("close", resolve));
+  const closed = new Promise((resolve) => child.once("close", (code, signal) => resolve(signal ?? code)));
 
   child.once("error", fail);
   child.stdin.on("error", fail);
@@ -62,20 +62,24 @@ export async function runClient(
     }
   });
 
+  let result;
+  let exit;
   try {
-    return await Promise.race([stopped, run(request)]);
+    result = await Promise.race([stopped, run(request)]);
   } finally {
     clearTimeout(timer);
     lines.close();
-    child.stdin.end();
-    child.kill();
+    if (shutdownSignal) child.kill(shutdownSignal);
+    else child.stdin.end();
     const killTimer = setTimeout(() => child.kill("SIGKILL"), 2_000);
     try {
-      await closed;
+      exit = await closed;
     } finally {
       clearTimeout(killTimer);
     }
   }
+  if (exit !== 0) throw new Error(`Adapter failed during shutdown (${exit})`);
+  return result;
 }
 
 export async function initialize(request, name, capabilities = {}) {

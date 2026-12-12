@@ -362,7 +362,9 @@ export class QoderSession {
         this.reports.commands(init.commands ?? []);
         void this.syncQueryOptions();
       })
-      .catch((error) => log("initializationResult failed", error));
+      .catch((error) => {
+        if (this.active === run) log("initializationResult failed", error);
+      });
     void this.runPump(run);
     return run;
   }
@@ -376,6 +378,7 @@ export class QoderSession {
         await this.handle(message);
       }
     } catch (error) {
+      if (this.active !== run) return;
       log("query pump failed", error);
       failure = error instanceof Error ? error.message : String(error);
     }

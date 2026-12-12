@@ -101,6 +101,7 @@ function byokProtocol(apiType: string): "openai" | "openai-responses" | "anthrop
 /** Connection-level auth, quota and BYOK provider methods. */
 export class AccountPlane {
   private daemon: Promise<Daemon> | undefined;
+  private closed = false;
   private modelRequest: Promise<ModelInfo[]> | undefined;
   private lastQuota: string | undefined;
 
@@ -114,6 +115,7 @@ export class AccountPlane {
   }
 
   private accountDaemon(): Promise<Daemon> {
+    if (this.closed) return Promise.reject(new Error("Agent is shutting down"));
     this.daemon ??= startDaemon({ auth: qodercliAuth() as never, pathToQoderCLIExecutable: resolveCliPath() }).catch(
       (error) => {
         this.daemon = undefined;
@@ -123,11 +125,17 @@ export class AccountPlane {
     return this.daemon;
   }
 
+  async close(): Promise<void> {
+    this.closed = true;
+    // An explicit startDaemon() only becomes visible to shutdownDaemon() once ready.
+    await this.daemon?.catch(() => {});
+  }
+
   models(): Promise<ModelInfo[]> {
     this.modelRequest ??= this.accountDaemon()
-      .then((daemon) => daemon.getModels({ fetchStrategy: "live" }))
+      .then((daemon) => (this.closed ? [] : daemon.getModels({ fetchStrategy: "live" })))
       .catch((error) => {
-        log("model discovery failed", error);
+        if (!this.closed) log("model discovery failed", error);
         return [];
       })
       .finally(() => {
@@ -193,8 +201,10 @@ export class AccountPlane {
 
   /** Push quota/status_update when the snapshot changed after a turn. */
   async quotaRefresh(): Promise<void> {
+    if (this.closed) return;
     try {
       const info = await (await this.plane()).getUsageInfo();
+      if (this.closed) return;
       const pools = quotaPools(info);
       const snapshot = JSON.stringify(pools);
       if (snapshot !== this.lastQuota) {
@@ -205,7 +215,7 @@ export class AccountPlane {
         }
       }
     } catch (error) {
-      log("quota refresh failed", error);
+      if (!this.closed) log("quota refresh failed", error);
     }
   }
 

@@ -1,7 +1,14 @@
 import { randomUUID } from "node:crypto";
 import * as v2 from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import { RequestError } from "@agentclientprotocol/sdk/experimental/v2";
-import { deleteSession, forkSession, getSessionInfo, listSessions, renameSession } from "@qoder-ai/qoder-agent-sdk";
+import {
+  deleteSession,
+  forkSession,
+  getSessionInfo,
+  listSessions,
+  renameSession,
+  shutdownDaemon,
+} from "@qoder-ai/qoder-agent-sdk";
 import { AccountPlane } from "./account.js";
 import { qoderAuthMethods } from "./auth.js";
 import { AnnouncedChildren, restrictedChild } from "./child-guard.js";
@@ -13,12 +20,21 @@ import { QoderSession } from "./session.js";
 import type { Emitter } from "./emitter.js";
 import { log } from "./log.js";
 
-export function qoderAgentApp(readPermissionModes = discoverPermissionModes): v2.AgentApp {
+export function qoderAgentApp(readPermissionModes = discoverPermissionModes) {
   let agent!: QoderAgent;
-  return (
+  let stopping: Promise<void> | undefined;
+  async function shutdown(): Promise<void> {
+    // Query.close() sends daemon.close_session over the daemon's input stream.
+    // Keep that stream open until every session has finished closing.
+    await agent?.dispose();
+    await shutdownDaemon();
+  }
+
+  return Object.assign(
     v2
       .agent({ name: agentInfo.name })
       .onConnect((connection) => {
+        if (stopping) return connection.close();
         agent = new QoderAgent(connection.client, readPermissionModes);
       })
       .onRequest(v2.methods.agent.initialize, ({ params }) => agent.initialize(params))
@@ -49,7 +65,8 @@ export function qoderAgentApp(readPermissionModes = discoverPermissionModes): v2
         }
         throw RequestError.methodNotFound(`Unknown method: ${method}`);
       })
-      .onNotification(v2.methods.agent.session.cancel, ({ params }) => agent.cancel(params.sessionId))
+      .onNotification(v2.methods.agent.session.cancel, ({ params }) => agent.cancel(params.sessionId)),
+    { shutdown: () => (stopping ??= shutdown()) },
   );
 }
 
@@ -65,6 +82,8 @@ function systemPromptAppend(params: { systemPrompt?: v2.SystemPrompt | null }): 
 
 class QoderAgent implements Emitter {
   private readonly sessions = new Map<string, QoderSession>();
+  private readonly closingSessions = new Set<Promise<void>>();
+  private closing = false;
   private readonly resuming = new Map<string, Promise<v2.ResumeSessionResponse>>();
   private readonly permissionModeRequests = new Map<string, Promise<PermissionModeCatalog | undefined>>();
   private readonly children = new AnnouncedChildren();
@@ -89,6 +108,7 @@ class QoderAgent implements Emitter {
     config: SessionConfig,
     resumeId?: string,
   ): QoderSession {
+    if (this.closing) throw RequestError.invalidParams("Agent is shutting down");
     return new QoderSession(sessionId, params.cwd, this, this.children, {
       config,
       resumeId,
@@ -113,6 +133,7 @@ class QoderAgent implements Emitter {
   }
 
   send(sessionId: string, update: v2.SessionUpdate): void {
+    if (this.closing) return;
     void this.ctx
       .notify(v2.methods.client.session.update, { sessionId, update })
       .catch((error) => log("send failed", sessionId, update.sessionUpdate, error));
@@ -206,6 +227,7 @@ class QoderAgent implements Emitter {
       emitter: { send: (sessionId, update) => updates.push({ sessionId, update }) },
       children: { add: (sessionId) => children.push(sessionId) },
     });
+    if (this.closing) throw RequestError.invalidParams("Agent is shutting down");
     this.sessions.set(session.sessionId, session);
     for (const child of children) this.children.add(child, session.sessionId);
     for (const { sessionId, update } of updates) this.send(sessionId, update);
@@ -291,7 +313,25 @@ class QoderAgent implements Emitter {
     if (!session) return;
     this.sessions.delete(sessionId);
     this.children.rootClosed(sessionId);
-    await session.dispose();
+    // A disconnect can race session/close after the session leaves the map.
+    const closing = session.dispose();
+    this.closingSessions.add(closing);
+    try {
+      await closing;
+    } finally {
+      this.closingSessions.delete(closing);
+    }
+  }
+
+  async dispose(): Promise<void> {
+    this.closing = true;
+    const pending = [...this.closingSessions, this.account.close()];
+    for (const session of this.sessions.values()) pending.push(session.dispose());
+    this.sessions.clear();
+    const results = await Promise.allSettled(pending);
+    for (const result of results) {
+      if (result.status === "rejected") log("session cleanup failed", result.reason);
+    }
   }
 
   cancel(sessionId: string): void {
