@@ -22,6 +22,8 @@ npm install -g qoder-agent-acp
 
 如果已有注册指向 `claude-agent-acp`，升级 T3 Code 后可以把命令切换为 `qoder-agent-acp`。旧的启动器名称仍然保留，供已有注册使用。
 
+适配器从 `0.2.4` 起会在前台回合结束后继续上报后台任务。请使用包含 [#54506](https://github.com/pingdotgg/t3code/pull/54506) 的 T3 Code 版本，才能在待处理任务中看到仍在运行的后台终端。包含 [#54458](https://github.com/pingdotgg/t3code/pull/54458) 的版本还会识别父子会话间的消息，避免额外显示 `Unsupported ACP update: session_message`。
+
 ### 配置
 
 | 环境变量                    | 作用                                                                                                          |

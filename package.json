@@ -1,6 +1,6 @@
 {
   "name": "qoder-agent-acp",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "description": "Unofficial ACP v2 adapter for the Qoder Agent SDK",
   "keywords": [
     "acp",
@@ -33,8 +33,8 @@
     "smoke:resume": "node scripts/resume-check.mjs"
   },
   "dependencies": {
-    "@agentclientprotocol/sdk": "2.13.2",
-    "@qoder-ai/qoder-agent-sdk": "1.0.61",
+    "@agentclientprotocol/sdk": "2.15.0",
+    "@qoder-ai/qoder-agent-sdk": "1.0.62",
     "diff": "^9.0.0",
     "it-pushable": "^3.2.4",
     "zod": "^4.6.7"

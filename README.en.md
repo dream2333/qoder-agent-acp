@@ -22,6 +22,8 @@ In **Settings → Providers → ACP Registry**, add a **Local command** set to `
 
 If an existing registration points to `claude-agent-acp`, you can switch its command to `qoder-agent-acp` after upgrading T3 Code. The old launcher name remains available for existing registrations.
 
+Starting with `0.2.4`, the adapter keeps reporting background work after the foreground turn ends. Use a T3 Code build that includes [#54506](https://github.com/pingdotgg/t3code/pull/54506) to see running background terminals in the pending task list. Builds that include [#54458](https://github.com/pingdotgg/t3code/pull/54458) also recognize messages between parent and child sessions and avoid an extra `Unsupported ACP update: session_message` entry.
+
 ### Configuration
 
 | Environment variable        | Effect                                                                                                                                    |
