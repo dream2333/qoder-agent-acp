@@ -92,7 +92,6 @@ export function checkFiles(files, modules) {
     "README.en.md",
     "package.json",
     "bin/qoder-agent-acp",
-    "bin/claude-agent-acp",
     ...modules.filter((file) => file.endsWith(".ts")).map((file) => "dist/" + file.replace(/\.ts$/, ".js")),
   ];
   assert.equal(files.length, expected.length, "Unexpected or missing package files");

@@ -13,7 +13,6 @@ await withWorkspace(async (cwd) => {
   const idle = Promise.withResolvers();
   await runClient(
     {
-      launcher: "qoder-agent-acp",
       cwd,
       allowTools: true,
       timeoutMs: 300_000,

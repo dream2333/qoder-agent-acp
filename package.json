@@ -1,6 +1,6 @@
 {
   "name": "qoder-agent-acp",
-  "version": "0.2.6",
+  "version": "0.3.0",
   "description": "Unofficial ACP v2 adapter for the Qoder Agent SDK",
   "keywords": [
     "acp",
@@ -17,7 +17,6 @@
     "README.en.md"
   ],
   "bin": {
-    "claude-agent-acp": "bin/claude-agent-acp",
     "qoder-agent-acp": "bin/qoder-agent-acp"
   },
   "scripts": {

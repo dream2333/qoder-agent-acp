@@ -114,7 +114,7 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 26
-      - name: Verify npm latest, both downloads, and both installed launchers
+      - name: Verify npm latest, both downloads, and the installed launcher
         env:
           EXPECTED_SHA256: ${{ needs.package.outputs.sha256 }}
         run: node scripts/release.mjs verify

@@ -29,20 +29,14 @@ test("reject downgrades, ambiguous versions, wrong package and drift in either l
   assert.throws(() => planRelease(manifest, { ...lock, packages }, "1.2.9", "push"));
 });
 
-test("packaging catches stale compiled files, missing launchers and accidental secrets", () => {
+test("packaging catches stale compiled files, launcher changes and accidental secrets", () => {
   const modules = ["index.ts", "tests"];
-  const files = [
-    "bin/qoder-agent-acp",
-    "bin/claude-agent-acp",
-    "LICENSE",
-    "README.en.md",
-    "README.md",
-    "package.json",
-    "dist/index.js",
-  ].map((path) => ({ path }));
+  const files = ["bin/qoder-agent-acp", "LICENSE", "README.en.md", "README.md", "package.json", "dist/index.js"].map(
+    (path) => ({ path }),
+  );
   checkFiles(files, modules);
   assert.throws(() => checkFiles(files.slice(1), modules));
-  for (const path of [".env", "dist/old.js", "dist/index.js.map", "dist/tests/harness.js"]) {
+  for (const path of [".env", "bin/extra-launcher", "dist/old.js", "dist/index.js.map", "dist/tests/harness.js"]) {
     assert.throws(() => checkFiles([...files, { path }], modules));
     assert.throws(() => checkFiles([...files.slice(1), { path }], modules));
   }
