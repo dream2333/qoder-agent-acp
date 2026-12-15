@@ -24,7 +24,6 @@ export function makeCanUseTool(deps: {
         ...toolCall,
         title,
         status: "in_progress",
-        _meta: { claudeCode: { toolName } },
       });
     }
     const suggestions = options.suggestions;

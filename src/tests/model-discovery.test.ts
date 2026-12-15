@@ -9,7 +9,7 @@ vi.mock("@qoder-ai/qoder-agent-sdk", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@qoder-ai/qoder-agent-sdk")>()),
   deleteSession: sdk.deleteSession,
   getSessionInfo: () => Promise.resolve(undefined),
-  startDaemon: () => Promise.resolve({ getModels: sdk.getModels }),
+  startDaemon: () => Promise.resolve({ state: "ready", getModels: sdk.getModels }),
   query: sdk.query,
 }));
 
@@ -68,7 +68,11 @@ it("discovers models before the first prompt and launches that prompt with the s
   await expect(agent.request(methods.delete, { sessionId: other.sessionId })).resolves.toEqual({});
   expect(sdk.deleteSession).not.toHaveBeenCalled();
   await expect(agent.request(methods.options, { cwd, sessionId: opened.sessionId })).resolves.toMatchObject({
-    configOptions: [expect.objectContaining({ configId: "model", currentValue: "model-b" }), expect.anything()],
+    configOptions: [
+      expect.objectContaining({ configId: "model", currentValue: "model-b" }),
+      expect.anything(),
+      expect.objectContaining({ configId: "planMode" }),
+    ],
   });
   expect(sdk.query).not.toHaveBeenCalled();
 
@@ -87,7 +91,7 @@ it("retries discovery after an unavailable catalog and applies the initial model
   const { agent } = connection;
   sdk.getModels.mockRejectedValueOnce(new Error("catalog unavailable"));
   const unavailable = await agent.request(methods.options, { cwd });
-  expect(unavailable.configOptions?.map((option) => option.configId)).toEqual(["mode"]);
+  expect(unavailable.configOptions?.map((option) => option.configId)).toEqual(["mode", "planMode"]);
 
   const opened = await agent.request(methods.new, { cwd, configOptions: [modelOption("model-b")] });
   expect(opened.configOptions?.[0]).toMatchObject({ configId: "model", currentValue: "model-b" });
@@ -121,7 +125,13 @@ it("launches with the advertised fallback and applies parameter changes between 
       { configId: "thinking", type: "boolean", value: false },
     ],
   });
-  expect(configOptions?.map((option) => option.configId)).toEqual(["model", "contextWindow", "thinking", "mode"]);
+  expect(configOptions?.map((option) => option.configId)).toEqual([
+    "model",
+    "contextWindow",
+    "thinking",
+    "mode",
+    "planMode",
+  ]);
 
   const first = Promise.withResolvers<void>();
   const second = Promise.withResolvers<void>();

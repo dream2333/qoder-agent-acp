@@ -13,6 +13,9 @@ import {
 } from "@qoder-ai/qoder-agent-sdk";
 import { resolveCliPath } from "./cli-path.js";
 import { log } from "./log.js";
+import { recoverSdk } from "./sdk-recovery.js";
+import { AUTH_REQUIRED_CODE } from "./auth.js";
+import { sdkError, turnError } from "./service-errors.js";
 
 /** The account-level query surface shared by Query and Daemon. */
 interface AccountQueryPlane {
@@ -100,8 +103,9 @@ function byokProtocol(apiType: string): "openai" | "openai-responses" | "anthrop
 
 /** Connection-level auth, quota and BYOK provider methods. */
 export class AccountPlane {
-  private daemon: Promise<Daemon> | undefined;
-  private closed = false;
+  private daemon: Daemon | undefined;
+  private starting: Promise<Daemon> | undefined;
+  private readonly shutdown = new AbortController();
   private modelRequest: Promise<ModelInfo[]> | undefined;
   private lastQuota: string | undefined;
 
@@ -110,30 +114,56 @@ export class AccountPlane {
     private readonly client: Pick<v2.AgentContext, "notify">,
   ) {}
 
-  private plane(): AccountQueryPlane | Promise<AccountQueryPlane> {
-    return this.liveQuery() ?? this.accountDaemon();
+  private get closed(): boolean {
+    return this.shutdown.signal.aborted;
   }
 
-  private accountDaemon(): Promise<Daemon> {
-    if (this.closed) return Promise.reject(new Error("Agent is shutting down"));
-    this.daemon ??= startDaemon({ auth: qodercliAuth() as never, pathToQoderCLIExecutable: resolveCliPath() }).catch(
-      (error) => {
-        this.daemon = undefined;
-        throw error;
-      },
-    );
-    return this.daemon;
+  private plane(): AccountQueryPlane | Promise<AccountQueryPlane> {
+    return this.liveQuery() ?? this.getDaemon();
+  }
+
+  // Startup is shared across sessions. Replacing a failed daemon must never
+  // shut down the process-wide daemon another session may already be using.
+  async getDaemon(): Promise<Daemon> {
+    this.shutdown.signal.throwIfAborted();
+    if (this.daemon?.state === "ready") return this.daemon;
+    if (!this.starting) {
+      const previous = this.daemon;
+      this.daemon = undefined;
+      this.starting = (async () => {
+        if (previous?.state === "failed") await previous.stop().catch((error) => log("failed daemon cleanup", error));
+        this.shutdown.signal.throwIfAborted();
+        const daemon = await startDaemon({ auth: qodercliAuth(), pathToQoderCLIExecutable: resolveCliPath() });
+        this.daemon = daemon;
+        return daemon;
+      })().finally(() => {
+        this.starting = undefined;
+      });
+    }
+    return this.starting;
   }
 
   async close(): Promise<void> {
-    this.closed = true;
-    // An explicit startDaemon() only becomes visible to shutdownDaemon() once ready.
-    await this.daemon?.catch(() => {});
+    this.shutdown.abort();
+    await this.starting?.catch(() => {});
+  }
+
+  private read<T>(operation: string, read: (plane: AccountQueryPlane) => Promise<T>): Promise<T> {
+    let query = this.liveQuery();
+    return recoverSdk(operation, this.shutdown.signal, async () => {
+      const plane = query ?? (await this.getDaemon());
+      query = undefined;
+      this.shutdown.signal.throwIfAborted();
+      return read(plane);
+    });
   }
 
   models(): Promise<ModelInfo[]> {
-    this.modelRequest ??= this.accountDaemon()
-      .then((daemon) => (this.closed ? [] : daemon.getModels({ fetchStrategy: "live" })))
+    this.modelRequest ??= recoverSdk("model discovery", this.shutdown.signal, async () => {
+      const daemon = await this.getDaemon();
+      this.shutdown.signal.throwIfAborted();
+      return daemon.getModels({ fetchStrategy: "live" });
+    })
       .catch((error) => {
         if (!this.closed) log("model discovery failed", error);
         return [];
@@ -146,7 +176,7 @@ export class AccountPlane {
 
   async authStatus(): Promise<v2.AuthStatusResponse> {
     try {
-      const account = await (await this.plane()).accountInfo();
+      const account = await this.read("account status", (plane) => plane.accountInfo());
       const label = account.name ?? account.email ?? account.organizationName ?? "Qoder account";
       return {
         state: "authenticated",
@@ -164,8 +194,10 @@ export class AccountPlane {
         ],
       };
     } catch (error) {
-      log("auth status probe failed", error);
-      return { state: "unauthenticated" };
+      const { text, code } = sdkError(error);
+      const failure = turnError(text, false, code);
+      log("auth status probe failed", failure.data?.reason ?? failure.code);
+      return { state: failure.code === AUTH_REQUIRED_CODE ? "unauthenticated" : "unknown" };
     }
   }
 
@@ -189,7 +221,7 @@ export class AccountPlane {
 
   async quotaStatus(): Promise<v2.QuotaStatusResponse> {
     try {
-      const info = await (await this.plane()).getUsageInfo();
+      const info = await this.read("quota", (plane) => plane.getUsageInfo());
       const pools = quotaPools(info);
       this.lastQuota = JSON.stringify(pools);
       return { pools };
@@ -203,7 +235,7 @@ export class AccountPlane {
   async quotaRefresh(): Promise<void> {
     if (this.closed) return;
     try {
-      const info = await (await this.plane()).getUsageInfo();
+      const info = await this.read("quota", (plane) => plane.getUsageInfo());
       if (this.closed) return;
       const pools = quotaPools(info);
       const snapshot = JSON.stringify(pools);
@@ -220,7 +252,7 @@ export class AccountPlane {
   }
 
   async providersList(): Promise<v2.ListProvidersResponse> {
-    const configs = await (await this.plane()).listByokConfigs();
+    const configs = await this.read("provider list", (plane) => plane.listByokConfigs());
     const providers: v2.ProviderInfo[] = configs.map((config) => {
       if ("providerId" in config) {
         return {

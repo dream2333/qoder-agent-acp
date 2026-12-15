@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { SessionConfig } from "../config-options.js";
 import { permissionModes } from "./harness.js";
 
+const planMode = { configId: "planMode", category: "collaboration_mode", currentValue: "default" };
 const basic: ModelInfo = { value: "basic", displayName: "Basic", description: "" };
 const reasoning: ModelInfo = {
   value: "reasoning",
@@ -12,12 +13,12 @@ const reasoning: ModelInfo = {
 };
 
 describe("SessionConfig", () => {
-  it("only offers permission mode when there are no models", () => {
+  it("offers permission and interaction modes without a model catalogue", () => {
     const config = new SessionConfig([], permissionModes);
 
     config.seed([], undefined, "acceptEdits");
 
-    expect(config.options()).toMatchObject([{ configId: "mode", currentValue: "acceptEdits" }]);
+    expect(config.options()).toMatchObject([{ configId: "mode", currentValue: "acceptEdits" }, planMode]);
   });
 
   it("falls back to the first model and its first effort without declared defaults", () => {
@@ -29,6 +30,7 @@ describe("SessionConfig", () => {
       { configId: "model", currentValue: "reasoning" },
       { configId: "effort", currentValue: "low" },
       { configId: "mode", currentValue: "default" },
+      planMode,
     ]);
   });
 
@@ -40,11 +42,13 @@ describe("SessionConfig", () => {
       { configId: "model", currentValue: "reasoning" },
       { configId: "effort", currentValue: "high" },
       { configId: "mode", currentValue: "default" },
+      planMode,
     ]);
     config.updateModels([basic]);
     expect(config.options()).toMatchObject([
       { configId: "model", currentValue: "basic" },
       { configId: "mode", currentValue: "default" },
+      planMode,
     ]);
   });
 
@@ -112,7 +116,7 @@ describe("SessionConfig", () => {
       data: "Unavailable model: disabled",
     });
     config.updateModels([{ ...basic, isEnabled: false }]);
-    expect(config.options().map((option) => option.configId)).toEqual(["mode"]);
+    expect(config.options().map((option) => option.configId)).toEqual(["mode", "planMode"]);
     expect(() => config.assertModelAvailable()).toThrow();
   });
 
@@ -162,7 +166,7 @@ describe("SessionConfig", () => {
     expect(config.modelParameters()).toEqual({ contextWindow: 200_000, thinking: true, effort: "high" });
     expect(config.modelOverride()).toBe("reasoning");
     await set("model", "basic");
-    expect(config.options().map((option) => option.configId)).toEqual(["model", "mode"]);
+    expect(config.options().map((option) => option.configId)).toEqual(["model", "mode", "planMode"]);
     expect(config.modelParameters()).toEqual({});
   });
 
@@ -178,15 +182,16 @@ describe("SessionConfig", () => {
         currentValue: "default",
         options: [{ value: "default" }, { value: "acceptEdits" }, { value: "dontAsk" }],
       },
+      planMode,
     ]);
     expect(config.permissionMode()).toBeUndefined();
     await expect(config.set(mode("bypassPermissions"), undefined)).rejects.toMatchObject({ code: -32602 });
   });
 
-  it("omits the picker when Qoder reports a current mode without a catalogue", () => {
+  it("omits the permission picker when Qoder reports a current mode without a catalogue", () => {
     const config = new SessionConfig();
     config.seed([], undefined, "auto");
-    expect(config.options()).toEqual([]);
+    expect(config.options()).toMatchObject([planMode]);
     expect(config.permissionMode()).toBe("auto");
   });
 });

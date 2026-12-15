@@ -29,7 +29,9 @@ export function runTerminalLogin(): number {
 }
 
 export function isAuthError(text: string): boolean {
-  return /authentication_failed|auth.*expired|unauthorized|not logged in|please login|sign in/i.test(text);
+  return /authentication[_ ](?:failed|required)|auth.*expired|unauthorized|not logged in|please login|sign in/i.test(
+    text,
+  );
 }
 
 export const AUTH_REQUIRED_CODE = -32000;

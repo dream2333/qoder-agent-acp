@@ -85,9 +85,7 @@ describe("adapter shutdown", () => {
     const error = new Error("Transport closed");
     init.reject(error);
     await setImmediate();
-    expect(
-      stderr.mock.calls.some(([, message, cause]) => message === "initializationResult failed" && cause === error),
-    ).toBe(state === "open");
+    expect(stderr.mock.calls.some(([, message]) => message === "initializationResult failed")).toBe(state === "open");
   });
 
   it("closes idle and running queries in parallel and waits for both before stopping the daemon", async () => {

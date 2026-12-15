@@ -4,4 +4,3 @@
 {"method":"session/update","params":{"sessionId":"$ROOT","update":{"messageId":"a1","content":{"text":"working","type":"text"},"sessionUpdate":"agent_message_chunk"}}}
 {"method":"session/update","params":{"sessionId":"$ROOT","update":{"used":4000,"size":200000,"cost":{"amount":3,"currency":"credits"},"sessionUpdate":"usage_update"}}}
 {"method":"session/update","params":{"sessionId":"$ROOT","update":{"stopReason":"cancelled","background":[],"state":"idle","sessionUpdate":"state_update"}}}
-{"method":"session/update","params":{"sessionId":"$ROOT","update":{"title":"Fixture title","sessionUpdate":"session_info_update"}}}

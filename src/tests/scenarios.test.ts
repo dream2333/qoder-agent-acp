@@ -100,6 +100,7 @@ describe("acp scenarios", () => {
     const output = await runScenario({
       permission: "allow-once",
       script: async (ctx) => {
+        await ctx.promptReceived(1);
         const decision = await ctx.canUseTool("Bash", { command: "ls" }, "call_bash1");
         expect(decision).toMatchObject({ behavior: "allow" });
         ctx.emit(msg.toolUse("a1", "call_bash1", "Bash", { command: "ls" }));
@@ -114,6 +115,7 @@ describe("acp scenarios", () => {
     const output = await runScenario({
       permission: "deny",
       script: async (ctx) => {
+        await ctx.promptReceived(1);
         const decision = await ctx.canUseTool("Bash", { command: "rm -rf /" }, "call_bash1");
         expect(decision).toMatchObject({ behavior: "deny" });
         ctx.emit(msg.toolUse("a1", "call_bash1", "Bash", { command: "rm -rf /" }));
@@ -359,6 +361,7 @@ describe("acp scenarios", () => {
     const output = await runScenario({
       permission: "allow-always",
       script: async (ctx) => {
+        await ctx.promptReceived(1);
         const decision = (await ctx.canUseTool("Bash", { command: "ls" }, "call_bash1", {
           suggestions: [
             {
@@ -498,6 +501,7 @@ describe("acp scenarios", () => {
   it("elicitation-form", async () => {
     const output = await runScenario({
       script: async (ctx) => {
+        await ctx.promptReceived(1);
         const result = (await ctx.elicit({
           serverName: "qoder",
           message: "Proceed?",
@@ -575,12 +579,13 @@ describe("acp scenarios", () => {
       .split("\n")
       .map((l) => JSON.parse(l));
     const updates = lines.map((e) => e.params?.update).filter(Boolean);
-    const asyncCall = updates.find(
+    const launchCompletedIdx = updates.findIndex(
       (u) => u.sessionUpdate === "tool_call_update" && u.toolCallId === "call_agent1" && u.status === "completed",
     );
-    expect(asyncCall._meta?.claudeCode?.toolResponse?.isAsync).toBe(true);
     const rootIdleIdx = updates.findIndex((u) => u.sessionUpdate === "state_update" && u.state === "idle");
     const childIdleIdx = updates.findIndex((u) => u.sessionUpdate === "subagent_update" && u.state?.state === "idle");
+    expect(launchCompletedIdx).toBeGreaterThanOrEqual(0);
+    expect(launchCompletedIdx).toBeLessThan(rootIdleIdx);
     expect(childIdleIdx).toBeGreaterThan(rootIdleIdx);
     expect(updates[rootIdleIdx].background).toEqual([{ type: "subagent", sessionId: "$CHILD1" }]);
     expect(updates.at(-1)).toMatchObject({ sessionUpdate: "state_update", state: "idle", background: [] });
@@ -901,6 +906,7 @@ describe("acp scenarios", () => {
           { configId: "model", category: "model", currentValue: "model-a" },
           { configId: "effort", category: "thought_level", currentValue: "low" },
           { configId: "mode", category: "mode" },
+          { configId: "planMode", category: "collaboration_mode", currentValue: "default" },
         ]);
         await expectError(ctx.request(v2.methods.agent.session.status, { sessionId: "missing" }), /not found/);
         sessionList.infos = [{ sessionId, cwd: "/tmp/harness", lastModified: 1, summary: "fixture" }];
@@ -1068,7 +1074,9 @@ describe("acp scenarios", () => {
     const output = await runScenario({
       script: async (ctx) => {
         ctx.emit(msg.toolUse("a1", "call_todo1", "TodoWrite", { todos: [{ content: "step", status: "pending" }] }));
+        ctx.emit(msg.toolResult("u1", "call_todo1", "ok"));
         ctx.emit(msg.toolUse("a2", "call_todo2", "TodoWrite", { todos: [] }));
+        ctx.emit(msg.toolResult("u2", "call_todo2", "ok"));
         ctx.emit(msg.result());
       },
     });

@@ -12,7 +12,12 @@ await runClient(
   { onUpdate: ({ update }) => (updates[update.sessionUpdate] = (updates[update.sessionUpdate] ?? 0) + 1) },
   async (request) => {
     await initialize(request, "smoke-resume");
-    await request("session/resume", { sessionId, cwd: resolve(workspace), mcpServers: [] });
+    await request("session/resume", {
+      sessionId,
+      cwd: resolve(workspace),
+      mcpServers: [],
+      replayFrom: { type: "start" },
+    });
   },
 );
 

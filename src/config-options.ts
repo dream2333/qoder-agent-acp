@@ -26,6 +26,8 @@ export interface ModelParameters {
 /** The configuration and launch overrides for one session. */
 export class SessionConfig {
   private mode: PermissionMode | undefined;
+  private planning: boolean | undefined;
+  private planModeAvailable = true;
   private disabledModes = new Set<PermissionMode>();
   private model: ModelInfo | undefined;
   private modelSelected = false;
@@ -73,6 +75,37 @@ export class SessionConfig {
       seen.add(entry.configId);
       await this.apply(entry);
     }
+  }
+
+  async bindPlanMode(query: Query, capabilities: ReadonlySet<string>): Promise<void> {
+    if (!capabilities.has("plan_mode_v1") || !query.getPlanMode || !query.setPlanMode) {
+      this.planModeAvailable = false;
+      const requested = this.planning;
+      this.planning = undefined;
+      if (requested) throw new Error("This Qoder CLI does not support Plan Mode.");
+      return;
+    }
+    this.planModeAvailable = true;
+    const initial = this.planning;
+    const current = await query.getPlanMode();
+    if (initial === undefined || initial === current.active) this.planning = current.active;
+    else await this.setPlanMode(initial, query);
+  }
+
+  private async setPlanMode(active: boolean, query?: Query): Promise<void> {
+    if (query && (!query.setPlanMode || (await query.setPlanMode(active)).active !== active))
+      throw new Error("Qoder did not accept the requested Plan Mode setting.");
+    this.planning = active;
+  }
+
+  updatePlanMode(active: boolean): boolean {
+    if (this.planning === active) return false;
+    this.planning = active;
+    return true;
+  }
+
+  planMode(): boolean | undefined {
+    return this.planning;
   }
 
   private selectableModels(): ModelInfo[] {
@@ -177,6 +210,20 @@ export class SessionConfig {
         options: modes,
       });
     }
+    // T3 selects the interaction mode before the first query starts.
+    if (this.planModeAvailable) {
+      options.push({
+        configId: "planMode",
+        name: "Interaction mode",
+        category: "collaboration_mode",
+        type: "select",
+        currentValue: this.planning ? "plan" : "default",
+        options: [
+          { value: "default", name: "Default" },
+          { value: "plan", name: "Plan Mode" },
+        ],
+      });
+    }
     return options;
   }
 
@@ -246,6 +293,8 @@ export class SessionConfig {
       this.effort = value;
     } else if (configId === "contextWindow") {
       this.contextWindow = Number(value);
+    } else if (configId === "planMode") {
+      await this.setPlanMode(value === "plan", query);
     } else if (configId === "mode") {
       const mode = permissionModeId(value);
       await query?.setPermissionMode(mode);

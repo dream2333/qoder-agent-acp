@@ -1,4 +1,5 @@
 import type * as v2 from "@agentclientprotocol/sdk/experimental/v2/unstable";
+import type { Daemon } from "@qoder-ai/qoder-agent-sdk";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { AnnouncedChildren } from "../child-guard.js";
 import { SessionConfig } from "../config-options.js";
@@ -24,7 +25,7 @@ function open(): QoderSession {
       requestElicitation: vi.fn(),
     },
     new AnnouncedChildren(),
-    { config: new SessionConfig([], permissionModes) },
+    { config: new SessionConfig([], permissionModes), getDaemon: () => Promise.resolve({ state: "ready" } as Daemon) },
   );
   return session;
 }
@@ -216,12 +217,14 @@ describe("session lifecycle", () => {
 
   it("does not let a retired query's EOF end a newly queued turn", async () => {
     const current = open();
+    const firstReceived = gate();
     const finishFirst = gate();
     const finishSecond = gate();
     const secondReceived = gate();
     setScript(async (ctx) => {
       await ctx.promptReceived(1);
       if (ctx.options.resume === undefined) {
+        firstReceived.release();
         await finishFirst.promise;
         ctx.emit(msg.result("r1"));
       } else {
@@ -232,6 +235,7 @@ describe("session lifecycle", () => {
     });
     try {
       await current.prompt(prompt("first"));
+      await firstReceived.promise;
       await current.setConfigOption({ sessionId, configId: "effort", type: "id", value: "high" });
       const second = current.prompt(prompt("second"));
       finishFirst.release();

@@ -1,6 +1,7 @@
 import { getSessionMessages, getSubagentMessages, listSubagents, type SessionMessage } from "@qoder-ai/qoder-agent-sdk";
 import type { SDKAssistantMessage, SDKUserMessage } from "@qoder-ai/qoder-agent-sdk";
 import { mapMessage } from "./sdk-to-acp.js";
+import { PlanTracker } from "./plans.js";
 import { ShellTerminals } from "./shell-terminals.js";
 import { sendSessionMessage, type Emitter } from "./emitter.js";
 import { log } from "./log.js";
@@ -41,7 +42,7 @@ export async function replaySession(deps: {
   cwd: string;
   emitter: Pick<Emitter, "send">;
   children?: { add(childSessionId: string, rootSessionId: string): void };
-}): Promise<void> {
+}): Promise<PlanTracker> {
   const { sessionId, cwd, emitter } = deps;
   const messages = await getSessionMessages(sessionId, { dir: cwd, view: "historical" });
   const agentIds = await listSubagents(sessionId, { dir: cwd }).catch(() => [] as string[]);
@@ -57,6 +58,7 @@ export async function replaySession(deps: {
   }
   const emitted = new Set<string>();
   const shell = new ShellTerminals();
+  const plans = new PlanTracker();
   let replayed = 0;
 
   const replayChild = (
@@ -76,8 +78,12 @@ export async function replaySession(deps: {
     if (typeof prompt === "string" && prompt) sendSessionMessage(emitter, sessionId, childSessionId, toolUseId, prompt);
     const childEmitted = new Set<string>();
     const childShell = new ShellTerminals();
+    const childPlans = new PlanTracker();
     for (const message of childMessages) {
-      for (const update of mapMessage(asSdkMessage(message), childSessionId, childEmitted, { shell: childShell })) {
+      for (const update of mapMessage(asSdkMessage(message), childSessionId, childEmitted, {
+        shell: childShell,
+        plans: childPlans,
+      })) {
         emitter.send(childSessionId, update);
       }
     }
@@ -94,7 +100,7 @@ export async function replaySession(deps: {
 
   for (const message of messages) {
     const sdk = asSdkMessage(message);
-    for (const update of mapMessage(sdk, sessionId, emitted, { shell })) {
+    for (const update of mapMessage(sdk, sessionId, emitted, { shell, plans })) {
       emitter.send(sessionId, update);
     }
     // Launch calls: announce and replay the child right after the call appears.
@@ -113,5 +119,7 @@ export async function replaySession(deps: {
   }
   for (const { update } of shell.closeBackground()) emitter.send(sessionId, update);
   // Subagents whose launch the main transcript does not record stay unexposed.
+  plans.finishTurn();
   log("replay done", sessionId, messages.length, "messages,", replayed, "subagents");
+  return plans;
 }

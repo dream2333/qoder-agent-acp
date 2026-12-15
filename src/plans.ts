@@ -1,111 +1,140 @@
+import { isDeepStrictEqual } from "node:util";
 import type * as v2 from "@agentclientprotocol/sdk/experimental/v2/unstable";
-import type { Emitter } from "./emitter.js";
 
-const PLAN_TOOLS = new Set(["TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet"]);
+const PLAN_TOOLS = new Set(["TodoWrite", "update_plan", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet"]);
+type Fields = Record<string, unknown>;
+type Call = { name: string; input: Fields };
 
-interface Entry {
-  content: string;
-  status: "pending" | "in_progress" | "completed" | "cancelled";
+function object(value: unknown): Fields | undefined {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as Fields) : undefined;
 }
 
-/** Task tools and TodoWrite traffic as ACP plan updates. */
+function entry(raw: unknown): v2.PlanEntry | undefined {
+  const item = object(raw);
+  if (!item) return;
+  const content = item.step ?? item.subject ?? item.content ?? item.description;
+  if (typeof content !== "string" || !content.trim()) return;
+  const status = item.status;
+  return {
+    content,
+    priority: item.priority === "high" || item.priority === "low" ? item.priority : "medium",
+    status: status === "in_progress" || status === "completed" || status === "cancelled" ? status : "pending",
+  };
+}
+
+function parseOutput(text: string): Fields | undefined {
+  try {
+    return object(JSON.parse(text));
+  } catch {
+    // Historical transcripts may retain only the CLI's human-readable result.
+    const created = /^Task #([^\s]+) created successfully: (.+)$/s.exec(text);
+    if (created) return { task: { id: created[1], subject: created[2] } };
+    const task = /^Task #([^:]+): (.+)\r?\nStatus: (\w+)/.exec(text);
+    if (task) return { task: { id: task[1], subject: task[2], status: task[3] } };
+    if (text === "No tasks found") return { tasks: [] };
+    const tasks = text.split(/\r?\n/).map((line) => /^#(\S+) \[(\w+)\] (.+)$/.exec(line));
+    if (tasks.every(Boolean)) return { tasks: tasks.map((m) => ({ id: m?.[1], status: m?.[2], subject: m?.[3] })) };
+    return undefined;
+  }
+}
+
+/** One tracker per ACP session, shared by the live and transcript mappers. */
 export class PlanTracker {
-  private readonly toolCalls = new Map<string, string | undefined>();
-  private entries = new Map<string, Entry>();
-  private todoEntries: Entry[] | undefined;
-  private hadEntries = false;
+  private readonly calls = new Map<string, Call | undefined>();
+  private tasks = new Map<string, v2.PlanEntry>();
+  private readonly published = new Map<string, v2.PlanEntry[]>();
 
-  constructor(
-    private readonly sessionId: string,
-    private readonly emitter: Emitter,
-  ) {}
-
-  readonly ownsToolCall = (id: string): boolean => this.toolCalls.has(id);
-
-  noteToolUse(id: string, name: string, input: Record<string, unknown>): void {
-    if (!PLAN_TOOLS.has(name) || this.toolCalls.has(id)) return;
-    this.toolCalls.set(id, name);
-    if (name === "TodoWrite" && Array.isArray(input.todos)) {
-      this.todoEntries = input.todos.map((raw) => {
-        const todo = raw as Record<string, unknown>;
-        return {
-          content: typeof todo.content === "string" ? todo.content : "",
-          status: normalizeStatus(todo.status),
-        };
-      });
-      this.publish();
-    } else if (name === "TaskUpdate") {
-      const taskId = input.taskId;
-      if (typeof taskId !== "string") return;
-      const entry = this.entries.get(taskId);
-      if (!entry) return;
-      if (typeof input.subject === "string") entry.content = input.subject;
-      if (input.status === "deleted") entry.status = "cancelled";
-      else if (typeof input.status === "string") entry.status = normalizeStatus(input.status);
-      this.publish();
-    }
+  begin(id: string, name: string, input: Fields): boolean {
+    if (!PLAN_TOOLS.has(name)) return false;
+    if (!this.calls.has(id)) this.calls.set(id, { name, input });
+    return true;
   }
 
-  noteToolResult(id: string, output: unknown): void {
-    const name = this.toolCalls.get(id);
-    if (name === undefined) return;
-    // Keep ownership until the turn ends so duplicate results stay hidden.
-    this.toolCalls.set(id, undefined);
-    if ((name !== "TaskCreate" && name !== "TaskList") || typeof output !== "string") return;
-    let data: Record<string, unknown>;
-    try {
-      data = (JSON.parse(output) ?? {}) as Record<string, unknown>;
-    } catch {
-      return;
+  finish(id: string, raw: unknown, text: string, failed: boolean): v2.SessionUpdate[] | undefined {
+    if (!this.calls.has(id)) return;
+    const call = this.calls.get(id);
+    if (!call) return [];
+    this.calls.set(id, undefined);
+    const structured = object(raw);
+    const data =
+      structured && Object.keys(structured).length
+        ? structured
+        : parseOutput((typeof raw === "string" ? raw : text).trim());
+    const rejected = failed || data?.success === false || data?.ok === false || Boolean(data?.error);
+    const updates = rejected ? undefined : this.apply(call, data);
+    if (updates) return updates;
+    // Never swallow failed or unrecognized tool results.
+    const output = typeof data?.error === "string" ? data.error : text;
+    return [
+      {
+        sessionUpdate: "tool_call_update",
+        toolCallId: id,
+        name: call.name,
+        title: call.name,
+        kind: "think",
+        status: rejected ? "failed" : "completed",
+        ...(output ? { content: [{ type: "content", content: { type: "text", text: output } }] } : {}),
+      },
+    ];
+  }
+
+  private apply({ name, input }: Call, data?: Fields): v2.SessionUpdate[] | undefined {
+    if (name === "TodoWrite" || name === "update_plan") {
+      const list = name === "TodoWrite" ? (data?.todos ?? data?.newTodos ?? input.todos) : input.plan;
+      if (!Array.isArray(list)) return;
+      const entries = list.map(entry).filter((item) => item !== undefined);
+      if (entries.length !== list.length) return;
+      const key = input.planId ?? input.plan_id;
+      const planId =
+        name === "TodoWrite" ? "todos" : typeof key === "string" && key ? `update_plan:${key}` : "update_plan";
+      return this.publish(planId, entries);
     }
-    if (name === "TaskCreate") {
-      const task = data.task as { id?: string; subject?: string } | undefined;
-      if (task?.id) {
-        this.entries.set(task.id, { content: task.subject ?? "", status: "pending" });
-        this.publish();
+    if (name === "TaskList") {
+      if (!Array.isArray(data?.tasks)) return;
+      const tasks = new Map<string, v2.PlanEntry>();
+      for (const raw of data.tasks) {
+        const id = object(raw)?.id;
+        const item = entry(raw);
+        if (typeof id !== "string" || !item) return;
+        tasks.set(id, item);
       }
-    } else if (name === "TaskList") {
-      const tasks = data.tasks;
-      if (Array.isArray(tasks)) {
-        this.entries.clear();
-        for (const raw of tasks) {
-          const task = raw as Record<string, unknown>;
-          if (typeof task.id !== "string") continue;
-          this.entries.set(task.id, {
-            content: typeof task.subject === "string" ? task.subject : "",
-            status: normalizeStatus(task.status),
-          });
-        }
-        this.publish();
-      }
+      this.tasks = tasks;
+    } else if (name === "TaskUpdate") {
+      const id = input.taskId;
+      if (typeof id !== "string") return;
+      const old = this.tasks.get(id);
+      const task = object(data?.task);
+      const status = object(data?.statusChange)?.to ?? task?.status ?? input.status ?? old?.status;
+      const item = entry({
+        subject: task?.subject ?? input.subject ?? old?.content,
+        status,
+        priority: task?.priority ?? old?.priority,
+      });
+      if (status === "deleted") this.tasks.delete(id);
+      else if (item) this.tasks.set(id, item);
+      else return;
+    } else {
+      const task = object(data?.task);
+      const item = entry(task);
+      if (item && typeof task?.id === "string") this.tasks.set(task.id, item);
+      else if (name === "TaskGet" && data?.task === null && typeof input.taskId === "string")
+        this.tasks.delete(input.taskId);
+      else return;
     }
+    return this.publish("tasks", [...this.tasks.values()]);
   }
 
   finishTurn(): void {
-    this.toolCalls.clear();
+    this.calls.clear();
   }
 
-  private publish(): void {
-    const entries: v2.PlanEntry[] = this.todoEntries
-      ? this.todoEntries.map((e) => ({ content: e.content, priority: "medium", status: e.status }))
-      : [...this.entries.values()]
-          .filter((e) => e.status !== "cancelled")
-          .map((e) => ({ content: e.content, priority: "medium", status: e.status }));
-    if (entries.length === 0) {
-      if (!this.hadEntries) return;
-      this.hadEntries = false;
-      this.emitter.send(this.sessionId, { sessionUpdate: "plan_removed", planId: "plan" });
-      return;
+  private publish(planId: string, entries: v2.PlanEntry[]): v2.SessionUpdate[] {
+    if (isDeepStrictEqual(this.published.get(planId) ?? [], entries)) return [];
+    if (!entries.length) {
+      this.published.delete(planId);
+      return [{ sessionUpdate: "plan_removed", planId }];
     }
-    this.hadEntries = true;
-    this.emitter.send(this.sessionId, {
-      sessionUpdate: "plan_update",
-      plan: { type: "items", planId: "plan", entries },
-    });
+    this.published.set(planId, entries);
+    return [{ sessionUpdate: "plan_update", plan: { type: "items", planId, entries } }];
   }
-}
-
-function normalizeStatus(value: unknown): Entry["status"] {
-  if (value === "in_progress" || value === "completed" || value === "cancelled") return value;
-  return "pending";
 }

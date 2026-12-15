@@ -224,6 +224,8 @@ export const account = {
 
 export function mockedStartDaemon() {
   return Promise.resolve({
+    state: "ready",
+    stop: () => Promise.resolve(),
     getModels: () => Promise.resolve(models),
     accountInfo: () => Promise.resolve(account.info),
     getUsageInfo: () => Promise.resolve(account.usage),
@@ -374,6 +376,7 @@ export const msg = {
 
 export interface RunOptions {
   script?: Script;
+  capabilities?: v2.InitializeRequest["capabilities"];
   /** Permission option the fake client selects. */
   permission?: "allow-once" | "allow-always" | "deny";
   /** Extra actions after the first prompt was inserted. */
@@ -441,7 +444,7 @@ export async function runScenario(options: RunOptions): Promise<string> {
     await ctx.request(v2.methods.agent.initialize, {
       protocolVersion: 2,
       info: { name: "harness", version: "0.0.0" },
-      capabilities: {},
+      capabilities: options.capabilities ?? {},
     });
     const created = await ctx.request(v2.methods.agent.session.new, {
       cwd: "/tmp/harness",
@@ -459,6 +462,7 @@ export async function runScenario(options: RunOptions): Promise<string> {
       rootSessionId = options.resume.sessionId;
       await ctx.request(v2.methods.agent.session.resume, {
         sessionId: options.resume.sessionId,
+        replayFrom: { type: "start" },
         cwd: "/tmp/harness",
       });
       await new Promise((resolve) => setTimeout(resolve, 50));

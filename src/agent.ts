@@ -57,14 +57,6 @@ export function qoderAgentApp(readPermissionModes = discoverPermissionModes) {
       .onRequest(v2.methods.agent.providers.list, () => agent.account.providersList())
       .onRequest(v2.methods.agent.providers.set, ({ params }) => agent.account.providersSet(params))
       .onRequest(v2.methods.agent.providers.disable, ({ params }) => agent.account.providersDisable(params))
-      // T3 may send the v1 method name on a v2 connection; serve the same replay.
-      .onRequest("*", (ctx) => {
-        const { method, params } = ctx as unknown as { method: string; params: unknown };
-        if (method === "session/load") {
-          return agent.resumeSession(params as v2.ResumeSessionRequest).then(() => ({}));
-        }
-        throw RequestError.methodNotFound(`Unknown method: ${method}`);
-      })
       .onNotification(v2.methods.agent.session.cancel, ({ params }) => agent.cancel(params.sessionId)),
     { shutdown: () => (stopping ??= shutdown()) },
   );
@@ -80,11 +72,15 @@ function systemPromptAppend(params: { systemPrompt?: v2.SystemPrompt | null }): 
   return text || undefined;
 }
 
+type PendingUpdate = { sessionId: string; update: v2.SessionUpdate };
+
 class QoderAgent implements Emitter {
   private readonly sessions = new Map<string, QoderSession>();
   private readonly closingSessions = new Set<Promise<void>>();
   private closing = false;
-  private readonly resuming = new Map<string, Promise<v2.ResumeSessionResponse>>();
+  private promptSuggestions = false;
+  private readonly resuming = new Map<string, { replay: boolean; result: Promise<v2.ResumeSessionResponse> }>();
+  private readonly heldUpdates = new Map<string, PendingUpdate[]>();
   private readonly permissionModeRequests = new Map<string, Promise<PermissionModeCatalog | undefined>>();
   private readonly children = new AnnouncedChildren();
   readonly account: AccountPlane;
@@ -115,6 +111,8 @@ class QoderAgent implements Emitter {
       mcpServers: params.mcpServers,
       additionalDirectories: params.additionalDirectories,
       systemPromptAppend: systemPromptAppend(params),
+      promptSuggestions: this.promptSuggestions,
+      getDaemon: () => this.account.getDaemon(),
       onTurnEnd: () => void this.account.quotaRefresh(),
       onAuthExpired: () => this.account.authExpired(),
     });
@@ -133,6 +131,15 @@ class QoderAgent implements Emitter {
   }
 
   send(sessionId: string, update: v2.SessionUpdate): void {
+    const held = this.heldUpdates.get(this.children.childOf(sessionId)?.rootSessionId ?? sessionId);
+    if (held) {
+      held.push({ sessionId, update });
+      return;
+    }
+    this.notify(sessionId, update);
+  }
+
+  private notify(sessionId: string, update: v2.SessionUpdate): void {
     if (this.closing) return;
     void this.ctx
       .notify(v2.methods.client.session.update, { sessionId, update })
@@ -153,6 +160,7 @@ class QoderAgent implements Emitter {
 
   initialize(params: v2.InitializeRequest): v2.InitializeResponse {
     log("initialize", JSON.stringify(params));
+    this.promptSuggestions = params.capabilities?.session?.promptSuggestions != null;
     return {
       protocolVersion: 2,
       info: agentInfo,
@@ -194,50 +202,75 @@ class QoderAgent implements Emitter {
   }
 
   async resumeSession(params: v2.ResumeSessionRequest): Promise<v2.ResumeSessionResponse> {
-    restrictedChild(this.children, params.sessionId);
-    const pending = this.resuming.get(params.sessionId);
-    if (pending) return pending;
-    const session = this.sessions.get(params.sessionId);
-    if (session) return { configOptions: session.configOptions() };
-    const resume = this.restoreSession(params).finally(() => this.resuming.delete(params.sessionId));
-    this.resuming.set(params.sessionId, resume);
-    return resume;
+    const { sessionId, replayFrom } = params;
+    restrictedChild(this.children, sessionId);
+    if (replayFrom != null && replayFrom.type !== "start") {
+      throw RequestError.invalidParams("Unsupported replay cursor");
+    }
+    const replay = replayFrom != null;
+    const pending = this.resuming.get(sessionId);
+    if (pending) {
+      if (pending.replay === replay) return pending.result;
+      await pending.result;
+      return this.resumeSession(params);
+    }
+    const result = this.restoreSession(params).finally(() => this.resuming.delete(sessionId));
+    this.resuming.set(sessionId, { replay, result });
+    return result;
   }
 
   private async restoreSession(params: v2.ResumeSessionRequest): Promise<v2.ResumeSessionResponse> {
+    const { sessionId } = params;
     try {
-      const info = await getSessionInfo(params.sessionId, { dir: params.cwd });
-      if (!info) throw RequestError.invalidParams(`Session not found: ${params.sessionId}`);
-      const config = await this.setupConfig(params.cwd, params.configOptions ?? []);
-      await this.openWithReplay(this.createSession(params.sessionId, params, config, params.sessionId));
-      log("session resumed", params.sessionId);
-      return { configOptions: config.options() };
+      let session = this.sessions.get(sessionId);
+      if (!session) {
+        const info = await getSessionInfo(sessionId, { dir: params.cwd });
+        if (!info) throw RequestError.sessionNotFound(sessionId);
+        const config = await this.setupConfig(params.cwd, params.configOptions ?? []);
+        session = this.createSession(sessionId, params, config, sessionId);
+      }
+      if (params.replayFrom) await this.replay(session);
+      if (this.closing) throw RequestError.invalidParams("Agent is shutting down");
+      this.sessions.set(sessionId, session);
+      this.send(sessionId, { sessionUpdate: "state_update", ...session.currentState() });
+      log("session resumed", sessionId);
+      return { configOptions: session.configOptions() };
     } catch (error) {
       log("resume failed", error);
       throw error;
     }
   }
 
-  private async openWithReplay(session: QoderSession): Promise<void> {
+  private async replay(session: QoderSession): Promise<void> {
     const children: string[] = [];
-    const updates: Array<{ sessionId: string; update: v2.SessionUpdate }> = [];
-    await replaySession({
-      sessionId: session.sessionId,
-      cwd: session.cwd,
-      emitter: { send: (sessionId, update) => updates.push({ sessionId, update }) },
-      children: { add: (sessionId) => children.push(sessionId) },
-    });
-    if (this.closing) throw RequestError.invalidParams("Agent is shutting down");
-    this.sessions.set(session.sessionId, session);
-    for (const child of children) this.children.add(child, session.sessionId);
-    for (const { sessionId, update } of updates) this.send(sessionId, update);
+    const updates: PendingUpdate[] = [];
+    // Keep live events separate from the historical snapshot on an open session.
+    const held: PendingUpdate[] = [];
+    this.heldUpdates.set(session.sessionId, held);
+    try {
+      const plans = await replaySession({
+        sessionId: session.sessionId,
+        cwd: session.cwd,
+        emitter: { send: (sessionId, update) => updates.push({ sessionId, update }) },
+        children: { add: (sessionId) => children.push(sessionId) },
+      });
+      if (this.closing) throw RequestError.invalidParams("Agent is shutting down");
+      session.restorePlans(plans);
+      for (const child of children) this.children.add(child, session.sessionId);
+      for (const { sessionId, update } of updates) this.notify(sessionId, update);
+      this.notify(session.sessionId, { sessionUpdate: "replay_complete" });
+    } finally {
+      this.heldUpdates.delete(session.sessionId);
+      for (const entry of held) this.notify(entry.sessionId, entry.update);
+    }
   }
 
   async forkSession(params: v2.ForkSessionRequest): Promise<v2.ForkSessionResponse> {
     restrictedChild(this.children, params.sessionId);
+    if (params.cursorId != null) throw RequestError.invalidParams("Unsupported fork cursor");
     const config = await this.setupConfig(params.cwd, params.configOptions ?? []);
     const result = await forkSession(params.sessionId, { dir: params.cwd });
-    await this.openWithReplay(this.createSession(result.sessionId, params, config, result.sessionId));
+    this.sessions.set(result.sessionId, this.createSession(result.sessionId, params, config, result.sessionId));
     return { sessionId: result.sessionId, configOptions: config.options() };
   }
 
@@ -308,7 +341,7 @@ class QoderAgent implements Emitter {
 
   private async disposeSession(sessionId: string): Promise<void> {
     restrictedChild(this.children, sessionId);
-    await this.resuming.get(sessionId)?.catch(() => {});
+    await this.resuming.get(sessionId)?.result.catch(() => {});
     const session = this.sessions.get(sessionId);
     if (!session) return;
     this.sessions.delete(sessionId);

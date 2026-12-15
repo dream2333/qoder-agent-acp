@@ -5,9 +5,11 @@ import type { AnnouncedChildren } from "./child-guard.js";
 import { sendSessionMessage, type Emitter } from "./emitter.js";
 import { log } from "./log.js";
 import { textOf } from "./sdk-to-acp.js";
+import { PlanTracker } from "./plans.js";
 import { turnError } from "./service-errors.js";
 
 interface Child {
+  plans: PlanTracker;
   sessionId: string;
   taskId?: string;
   launchId?: string;
@@ -84,6 +86,7 @@ export class Subagents {
     let child = this.byTask.get(message.task_id);
     if (!child) {
       child = {
+        plans: new PlanTracker(),
         sessionId: randomUUID(),
         background: false,
         openRequests: 0,
@@ -167,7 +170,6 @@ export class Subagents {
         toolCallId: launchId,
         status: failed ? "failed" : "completed",
         capabilities: { cancel: null },
-        _meta: { claudeCode: { toolResponse: { isAsync: true } } },
       });
       return;
     }
@@ -295,6 +297,7 @@ export class Subagents {
       return;
     }
     child.finished = true;
+    child.plans.finishTurn();
     const replyId = `${child.launchId}:reply`;
     const text = child.background ? child.summary || child.replyText || "" : (child.replyText ?? "");
     if (text) sendSessionMessage(this.emitter, child.sessionId, this.rootSessionId, replyId, text);

@@ -1,6 +1,7 @@
 import type * as v2 from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import type { SDKAssistantMessage, SDKUserMessage } from "@qoder-ai/qoder-agent-sdk";
 import { diffContent, editDiff } from "./diff.js";
+import type { PlanTracker } from "./plans.js";
 import type { ShellTerminals } from "./shell-terminals.js";
 import type { StreamLedger } from "./stream.js";
 
@@ -77,14 +78,14 @@ export function mapMessage(
   {
     ledger,
     cwd,
-    isSuppressed,
+    plans,
     shell,
   }: {
     ledger?: StreamLedger;
     cwd?: string;
-    isSuppressed?: (toolCallId: string) => boolean;
+    plans: PlanTracker;
     shell?: ShellTerminals;
-  } = {},
+  },
 ): v2.SessionUpdate[] {
   const updates: v2.SessionUpdate[] = [];
   const messageId = (message.type === "assistant" ? ledger?.messageId() : undefined) ?? message.uuid ?? sessionId;
@@ -99,6 +100,12 @@ export function mapMessage(
     }
     return updates;
   }
+  const result =
+    message.type === "user" &&
+    message.tool_use_result != null &&
+    content.filter((block) => block.type === "tool_result").length === 1
+      ? message.tool_use_result
+      : undefined;
   for (const raw of content) {
     const block = raw as Record<string, unknown>;
     const type = block.type;
@@ -127,7 +134,7 @@ export function mapMessage(
       });
     } else if (type === "tool_use" && typeof block.id === "string" && typeof block.name === "string") {
       const input = (block.input ?? {}) as Record<string, unknown>;
-      if (isSuppressed?.(block.id)) continue;
+      if (plans.begin(block.id, block.name, input)) continue;
       const terminal =
         block.name === "Bash"
           ? shell?.noteCall(block.id, input.command, updates, message.parent_tool_use_id ?? undefined)
@@ -143,13 +150,15 @@ export function mapMessage(
         ...describeToolCall(block.id, block.name, input, cwd),
         ...body,
         status: "in_progress",
-        _meta: { claudeCode: { toolName: block.name } },
       });
     } else if (type === "tool_result" && typeof block.tool_use_id === "string") {
-      if (isSuppressed?.(block.tool_use_id)) continue;
       const failed = block.is_error === true;
       const text = textOf(block.content);
-      const result = message.type === "user" && content.length === 1 ? message.tool_use_result : undefined;
+      const plan = plans.finish(block.tool_use_id, result ?? block.content, text, failed);
+      if (plan) {
+        updates.push(...plan);
+        if (!emitted.has(block.tool_use_id) || plan.some((u) => u.sessionUpdate === "tool_call_update")) continue;
+      }
       const terminal = shell?.finish(block.tool_use_id, text, failed, result, updates);
       updates.push({
         sessionUpdate: "tool_call_update",
