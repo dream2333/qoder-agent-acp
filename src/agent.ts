@@ -5,8 +5,8 @@ import {
   deleteSession,
   forkSession,
   getSessionInfo,
-  listSessions,
   renameSession,
+  type SessionMessage,
   shutdownDaemon,
 } from "@qoder-ai/qoder-agent-sdk";
 import { AccountPlane } from "./account.js";
@@ -16,6 +16,7 @@ import { SessionConfig } from "./config-options.js";
 import { agentInfo } from "./identity.js";
 import { discoverPermissionModes, type PermissionModeCatalog } from "./permission-modes.js";
 import { replaySession } from "./replay.js";
+import { findSavedSession, listSavedSessions } from "./saved-sessions.js";
 import { QoderSession } from "./session.js";
 import type { Emitter } from "./emitter.js";
 import { log } from "./log.js";
@@ -223,13 +224,15 @@ class QoderAgent implements Emitter {
     const { sessionId } = params;
     try {
       let session = this.sessions.get(sessionId);
+      let history: SessionMessage[] | undefined;
       if (!session) {
-        const info = await getSessionInfo(sessionId, { dir: params.cwd });
-        if (!info) throw RequestError.sessionNotFound(sessionId);
+        const saved = await findSavedSession(sessionId, params.cwd, params.replayFrom != null);
+        if (!saved) throw RequestError.sessionNotFound(sessionId);
+        history = saved.history;
         const config = await this.setupConfig(params.cwd, params.configOptions ?? []);
         session = this.createSession(sessionId, params, config, sessionId);
       }
-      if (params.replayFrom) await this.replay(session);
+      if (params.replayFrom) await this.replay(session, history);
       if (this.closing) throw RequestError.invalidParams("Agent is shutting down");
       this.sessions.set(sessionId, session);
       this.send(sessionId, { sessionUpdate: "state_update", ...session.currentState() });
@@ -241,7 +244,7 @@ class QoderAgent implements Emitter {
     }
   }
 
-  private async replay(session: QoderSession): Promise<void> {
+  private async replay(session: QoderSession, history?: SessionMessage[]): Promise<void> {
     const children: string[] = [];
     const updates: PendingUpdate[] = [];
     // Keep live events separate from the historical snapshot on an open session.
@@ -249,6 +252,7 @@ class QoderAgent implements Emitter {
     this.heldUpdates.set(session.sessionId, held);
     try {
       const plans = await replaySession({
+        history,
         sessionId: session.sessionId,
         cwd: session.cwd,
         emitter: { send: (sessionId, update) => updates.push({ sessionId, update }) },
@@ -275,31 +279,28 @@ class QoderAgent implements Emitter {
   }
 
   async deleteSession(params: v2.DeleteSessionRequest): Promise<Record<string, never>> {
-    const wasOpen = this.sessions.has(params.sessionId);
+    const open = this.sessions.get(params.sessionId);
     await this.disposeSession(params.sessionId);
-    const info = await getSessionInfo(params.sessionId);
-    // A session opened for model discovery is only stored after its first prompt.
-    if (wasOpen && !info) return {};
-    await deleteSession(params.sessionId, info?.cwd ? { dir: info.cwd } : undefined);
+    // Model discovery can open a session without ever saving a transcript.
+    const saved = open ? await findSavedSession(params.sessionId, open.cwd) : await getSessionInfo(params.sessionId);
+    if (open && !saved) return {};
+    await deleteSession(params.sessionId, saved?.cwd ? { dir: saved.cwd } : undefined);
     return {};
   }
 
   async listSessions(params: v2.ListSessionsRequest): Promise<v2.ListSessionsResponse> {
     const offset = params.cursor ? Number.parseInt(params.cursor, 10) || 0 : 0;
     const limit = 50;
-    const infos = await listSessions({
-      ...(params.cwd ? { dir: params.cwd } : {}),
-      limit: limit + 1,
-      offset,
-    });
+    const cwd = params.cwd ?? undefined;
+    const infos = await listSavedSessions(cwd, this.account.sessionIndex(cwd), offset, limit + 1);
     const page = infos.slice(0, limit);
     return {
       sessions: page.map((info) => {
         const additionalDirectories = this.sessions.get(info.sessionId)?.additionalDirectories;
         return {
           sessionId: info.sessionId,
-          cwd: info.cwd ?? params.cwd ?? "",
-          title: info.customTitle ?? info.summary ?? null,
+          cwd: info.cwd,
+          title: info.title,
           updatedAt: new Date(info.lastModified).toISOString(),
           ...(additionalDirectories?.length ? { additionalDirectories } : {}),
         };
@@ -319,8 +320,8 @@ class QoderAgent implements Emitter {
   async sessionStatus(params: v2.SessionStatusRequest): Promise<v2.SessionStatusResponse> {
     const session = this.sessions.get(params.sessionId);
     if (session) return { status: "open", state: session.currentState() };
-    const info = await getSessionInfo(params.sessionId);
-    if (!info) throw RequestError.invalidParams(`Session not found: ${params.sessionId}`);
+    if (!(await findSavedSession(params.sessionId)))
+      throw RequestError.invalidParams(`Session not found: ${params.sessionId}`);
     return { status: "saved" };
   }
 
@@ -328,8 +329,7 @@ class QoderAgent implements Emitter {
     if (params.sessionId != null) {
       const session = this.sessions.get(params.sessionId);
       if (session) return { configOptions: session.configOptions() };
-      const info = await getSessionInfo(params.sessionId, { dir: params.cwd });
-      if (!info) throw RequestError.sessionNotFound(params.sessionId);
+      if (!(await findSavedSession(params.sessionId, params.cwd))) throw RequestError.sessionNotFound(params.sessionId);
     }
     return { configOptions: (await this.setupConfig(params.cwd)).options() };
   }

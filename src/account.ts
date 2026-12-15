@@ -6,6 +6,7 @@ import {
   type AccountInfo,
   type ByokConfigInfo,
   type Daemon,
+  type DaemonSessionInfo,
   type ModelInfo,
   type Query,
   type UsageInfo,
@@ -156,6 +157,17 @@ export class AccountPlane {
       this.shutdown.signal.throwIfAborted();
       return read(plane);
     });
+  }
+
+  async sessionIndex(cwd?: string): Promise<DaemonSessionInfo[]> {
+    try {
+      const daemon = await this.getDaemon();
+      return await daemon.listSessions(cwd);
+    } catch (error) {
+      // The local SDK index is still usable if the CLI is unavailable.
+      if (!this.closed) log("daemon session listing unavailable", sdkError(error).code);
+      return [];
+    }
   }
 
   models(): Promise<ModelInfo[]> {

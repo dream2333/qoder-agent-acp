@@ -40,11 +40,12 @@ function lastAssistantText(messages: SessionMessage[]): string {
 export async function replaySession(deps: {
   sessionId: string;
   cwd: string;
+  history?: SessionMessage[];
   emitter: Pick<Emitter, "send">;
   children?: { add(childSessionId: string, rootSessionId: string): void };
 }): Promise<PlanTracker> {
   const { sessionId, cwd, emitter } = deps;
-  const messages = await getSessionMessages(sessionId, { dir: cwd, view: "historical" });
+  const messages = deps.history ?? (await getSessionMessages(sessionId, { dir: cwd, view: "historical" }));
   const agentIds = await listSubagents(sessionId, { dir: cwd }).catch(() => [] as string[]);
   const byLaunch = new Map<string, SavedSubagent>();
   for (const agentId of agentIds) {

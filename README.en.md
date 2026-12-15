@@ -67,6 +67,7 @@ Both limits are optional and default to the CLI settings. Once the turn limit is
 ## ACP support
 
 - Sessions can be resumed, listed, forked, renamed, and deleted. Pass `replayFrom: { "type": "start" }` to `session/resume` to replay the transcript and subagent activity. Omit it to synchronize only the current state.
+- Sessions that start with `/goal` or T3 instructions can lack a title and summary. The adapter checks the transcript in the original workspace so you can resume by ID without renaming the session. It uses the Qoder daemon to find these sessions for listing. If the daemon is unavailable, the list only includes sessions indexed by the SDK.
 - The command list updates during a session. Clients advertising `session.promptSuggestions` can receive Qoder’s next-prompt suggestions.
 - Tool updates include permission requests, edit diffs, display-only terminals for Bash output, plan steps, and elicitation forms. Cancellation is available for a full turn and individual subagent launches.
 - Sessions support image prompts, additional workspace directories, and appending to the Qoder system prompt.

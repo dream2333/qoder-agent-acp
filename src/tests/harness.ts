@@ -227,6 +227,7 @@ export function mockedStartDaemon() {
     state: "ready",
     stop: () => Promise.resolve(),
     getModels: () => Promise.resolve(models),
+    listSessions: () => Promise.resolve([]),
     accountInfo: () => Promise.resolve(account.info),
     getUsageInfo: () => Promise.resolve(account.usage),
     listByokConfigs: () => Promise.resolve(account.configs),
