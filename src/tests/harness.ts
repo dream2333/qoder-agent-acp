@@ -84,11 +84,7 @@ export function mockedQuery(
   initializationResult(): Promise<Record<string, unknown>>;
   setModel(model?: string): Promise<void>;
   setPermissionMode(mode: string): Promise<void>;
-  accountInfo(): Promise<Record<string, unknown>>;
   getUsageInfo(): Promise<Record<string, unknown> | null>;
-  listByokConfigs(): Promise<Array<Record<string, unknown>>>;
-  updateByokConfig(input: unknown): Promise<void>;
-  deleteByokConfig(target: unknown): Promise<void>;
 } {
   const out = pushable<Record<string, unknown>>({ objectMode: true });
   const options = params.options ?? {};
@@ -193,17 +189,7 @@ export function mockedQuery(
       modeCalls.push(mode);
       return Promise.resolve();
     },
-    accountInfo: () => Promise.resolve(account.info),
     getUsageInfo: () => Promise.resolve(account.usage),
-    listByokConfigs: () => Promise.resolve(account.configs),
-    updateByokConfig: (input: unknown) => {
-      account.updates.push(input);
-      return Promise.resolve();
-    },
-    deleteByokConfig: (target: unknown) => {
-      account.deletes.push(target);
-      return Promise.resolve();
-    },
     generateSessionTitle: (description: string) => titleGenerator?.(description) ?? Promise.resolve("Fixture title"),
   }) as ReturnType<typeof mockedQuery>;
 }

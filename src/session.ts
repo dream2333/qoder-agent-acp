@@ -5,7 +5,6 @@ import { RequestError } from "@agentclientprotocol/sdk/experimental/v2";
 import {
   type Daemon,
   query,
-  type ModelInfo,
   type Options,
   type Query,
   type SDKMessage,
@@ -766,7 +765,7 @@ export class QoderSession {
           this.subagents.handleTaskNotification(message);
           this.publishState();
         } else if (message.subtype === "available_models_update") {
-          this.config.updateModels((message as { models?: ModelInfo[] }).models ?? []);
+          this.config.updateModels(message.models ?? []);
           this.publishConfigOptions();
           void this.syncQueryOptions();
         } else if (message.subtype === "permission_policy") {
@@ -781,17 +780,27 @@ export class QoderSession {
       }
       case "result": {
         if (this.lastState.state === "idle") break;
+        const cancelled =
+          this.cancelled ||
+          message.terminal_reason === "aborted_streaming" ||
+          message.terminal_reason === "aborted_tools";
+        const modelStop =
+          message.stop_reason === "refusal"
+            ? ({ stopReason: "refusal" } as const)
+            : message.stop_reason === "max_tokens"
+              ? ({ stopReason: "max_tokens" } as const)
+              : undefined;
         this.reports.turnEnded(
           message,
-          this.cancelled || this.command ? undefined : this.active?.query,
+          cancelled || this.command ? undefined : this.active?.query,
           this.config.modelCatalog(),
           this.active?.modelParameters.contextWindow,
         );
         const usage = this.reports.idleUsage(message);
-        if (this.cancelled) {
+        if (cancelled) {
           this.closeTurn({ state: "idle", stopReason: "cancelled" });
-        } else if (message.subtype === "success") {
-          if (this.command && !this.answered) {
+        } else if (message.subtype === "success" || (message.subtype === "error_during_execution" && modelStop)) {
+          if (message.subtype === "success" && this.command && !this.answered) {
             const text = message.result?.trim()
               ? message.result
               : this.command === "/plan" && this.config.planMode() !== undefined
@@ -799,7 +808,11 @@ export class QoderSession {
                 : "";
             if (text) this.reply(text, message.uuid);
           }
-          const end: v2.StateUpdate = { state: "idle", stopReason: "end_turn", ...(usage ? { usage } : {}) };
+          const end: v2.StateUpdate = {
+            state: "idle",
+            ...(modelStop ?? { stopReason: "end_turn" as const }),
+            ...(usage ? { usage } : {}),
+          };
           if (this.goals.active && this.goalRunning) this.pendingGoalEnd = end;
           else this.closeTurn(end);
         } else if (message.subtype === "error_max_turns") {

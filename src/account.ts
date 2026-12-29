@@ -3,8 +3,6 @@ import { RequestError } from "@agentclientprotocol/sdk/experimental/v2";
 import {
   qodercliAuth,
   startDaemon,
-  type AccountInfo,
-  type ByokConfigInfo,
   type Daemon,
   type DaemonSessionInfo,
   type ModelInfo,
@@ -17,15 +15,6 @@ import { log } from "./log.js";
 import { recoverSdk } from "./sdk-recovery.js";
 import { AUTH_REQUIRED_CODE } from "./auth.js";
 import { sdkError, turnError } from "./service-errors.js";
-
-/** The account-level query surface shared by Query and Daemon. */
-interface AccountQueryPlane {
-  accountInfo(): Promise<AccountInfo>;
-  getUsageInfo(): Promise<UsageInfo | null>;
-  listByokConfigs(): Promise<ByokConfigInfo[]>;
-  updateByokConfig(input: unknown): Promise<void>;
-  deleteByokConfig(target: { key: string } | { providerId: string }): Promise<void>;
-}
 
 function meter(bucket: UsageQuotaBucket): v2.QuotaMeter {
   const percent = bucket.percentage;
@@ -119,10 +108,6 @@ export class AccountPlane {
     return this.shutdown.signal.aborted;
   }
 
-  private plane(): AccountQueryPlane | Promise<AccountQueryPlane> {
-    return this.liveQuery() ?? this.getDaemon();
-  }
-
   // Startup is shared across sessions. Replacing a failed daemon must never
   // shut down the process-wide daemon another session may already be using.
   async getDaemon(): Promise<Daemon> {
@@ -149,13 +134,22 @@ export class AccountPlane {
     await this.starting?.catch(() => {});
   }
 
-  private read<T>(operation: string, read: (plane: AccountQueryPlane) => Promise<T>): Promise<T> {
-    let query = this.liveQuery();
+  private read<T>(operation: string, read: (daemon: Daemon) => Promise<T>): Promise<T> {
     return recoverSdk(operation, this.shutdown.signal, async () => {
+      const daemon = await this.getDaemon();
+      this.shutdown.signal.throwIfAborted();
+      return read(daemon);
+    });
+  }
+
+  // Only a session query includes session credits. Retry on the daemon for account totals.
+  private usage(): Promise<UsageInfo | null> {
+    let query = this.liveQuery();
+    return recoverSdk("quota", this.shutdown.signal, async () => {
       const plane = query ?? (await this.getDaemon());
       query = undefined;
       this.shutdown.signal.throwIfAborted();
-      return read(plane);
+      return plane.getUsageInfo();
     });
   }
 
@@ -171,11 +165,7 @@ export class AccountPlane {
   }
 
   models(): Promise<ModelInfo[]> {
-    this.modelRequest ??= recoverSdk("model discovery", this.shutdown.signal, async () => {
-      const daemon = await this.getDaemon();
-      this.shutdown.signal.throwIfAborted();
-      return daemon.getModels({ fetchStrategy: "live" });
-    })
+    this.modelRequest ??= this.read("model discovery", (daemon) => daemon.getModels({ fetchStrategy: "live" }))
       .catch((error) => {
         if (!this.closed) log("model discovery failed", error);
         return [];
@@ -188,7 +178,7 @@ export class AccountPlane {
 
   async authStatus(): Promise<v2.AuthStatusResponse> {
     try {
-      const account = await this.read("account status", (plane) => plane.accountInfo());
+      const account = await this.read("account status", (daemon) => daemon.accountInfo());
       const label = account.name ?? account.email ?? account.organizationName ?? "Qoder account";
       return {
         state: "authenticated",
@@ -233,7 +223,7 @@ export class AccountPlane {
 
   async quotaStatus(): Promise<v2.QuotaStatusResponse> {
     try {
-      const info = await this.read("quota", (plane) => plane.getUsageInfo());
+      const info = await this.usage();
       const pools = quotaPools(info);
       this.lastQuota = JSON.stringify(pools);
       return { pools };
@@ -247,7 +237,7 @@ export class AccountPlane {
   async quotaRefresh(): Promise<void> {
     if (this.closed) return;
     try {
-      const info = await this.read("quota", (plane) => plane.getUsageInfo());
+      const info = await this.usage();
       if (this.closed) return;
       const pools = quotaPools(info);
       const snapshot = JSON.stringify(pools);
@@ -264,7 +254,7 @@ export class AccountPlane {
   }
 
   async providersList(): Promise<v2.ListProvidersResponse> {
-    const configs = await this.read("provider list", (plane) => plane.listByokConfigs());
+    const configs = await this.read("provider list", (daemon) => daemon.listByokConfigs());
     const providers: v2.ProviderInfo[] = configs.map((config) => {
       if ("providerId" in config) {
         return {
@@ -286,8 +276,8 @@ export class AccountPlane {
   }
 
   async providersSet(params: v2.SetProviderRequest): Promise<v2.SetProviderResponse> {
-    const plane = await this.plane();
-    const configs = await plane.listByokConfigs();
+    const daemon = await this.getDaemon();
+    const configs = await daemon.listByokConfigs();
     const config = configs.find((c) =>
       "providerId" in c ? c.providerId === params.providerId : c.key === params.providerId,
     );
@@ -296,14 +286,14 @@ export class AccountPlane {
     }
     const auth = apiKeyFromHeaders(params.headers);
     if ("providerId" in config) {
-      await plane.updateByokConfig({
+      await daemon.updateByokConfig({
         providerId: config.providerId,
         baseUrl: params.baseUrl,
         protocol: byokProtocol(params.apiType),
         ...auth,
       });
     } else {
-      await plane.updateByokConfig({
+      await daemon.updateByokConfig({
         key: config.key,
         baseUrl: params.baseUrl,
         style: params.apiType,
@@ -313,14 +303,14 @@ export class AccountPlane {
   }
 
   async providersDisable(params: v2.DisableProviderRequest): Promise<v2.DisableProviderResponse> {
-    const plane = await this.plane();
-    const configs = await plane.listByokConfigs();
+    const daemon = await this.getDaemon();
+    const configs = await daemon.listByokConfigs();
     const config = configs.find((c) =>
       "providerId" in c ? c.providerId === params.providerId : c.key === params.providerId,
     );
     if (!config) throw RequestError.invalidParams(`Unknown provider: ${params.providerId}`);
     // Disabling drops the override; routing falls back to the Qoder default.
-    await plane.deleteByokConfig("providerId" in config ? { providerId: config.providerId } : { key: config.key });
+    await daemon.deleteByokConfig("providerId" in config ? { providerId: config.providerId } : { key: config.key });
     return {};
   }
 }

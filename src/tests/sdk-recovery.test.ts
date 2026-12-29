@@ -217,6 +217,40 @@ describe("safe SDK recovery", () => {
     expect(sdk.startDaemon).toHaveBeenCalledOnce();
   });
 
+  it("uses the daemon for account operations while retaining live session credits", async () => {
+    const daemon = await mockedStartDaemon();
+    sdk.startDaemon.mockResolvedValueOnce(daemon);
+    const info = vi.spyOn(daemon, "accountInfo");
+    const list = vi.spyOn(daemon, "listByokConfigs");
+    const usage = vi.spyOn(daemon, "getUsageInfo");
+    const release = Promise.withResolvers<void>();
+    setScript(async (ctx) => {
+      await ctx.promptReceived(1);
+      ctx.emit(msg.result());
+      await release.promise;
+    });
+    sdk.query.mockImplementationOnce((params) => {
+      const query = mockedQuery(params);
+      vi.spyOn(query, "getUsageInfo").mockResolvedValue({ session: { total_credits: 7 } });
+      return query;
+    });
+    try {
+      const { sessionId } = await connection.agent.request(methods.new, { cwd });
+      await prompt(sessionId);
+      await vi.waitFor(() => expect(idle()).toHaveLength(1));
+      await connection.agent.request(v2.methods.agent.auth.status, {});
+      await connection.agent.request(v2.methods.agent.providers.list, {});
+      expect(info).toHaveBeenCalledOnce();
+      expect(list).toHaveBeenCalledOnce();
+      expect(await connection.agent.request(v2.methods.agent.quota.status, {})).toMatchObject({
+        pools: [{ poolId: "session", meters: [{ used: 7 }] }],
+      });
+      expect(usage).not.toHaveBeenCalled();
+    } finally {
+      release.resolve();
+    }
+  });
+
   it("recovers a daemon startup failure and never retries a provider mutation", async () => {
     const daemon = await mockedStartDaemon();
     sdk.startDaemon

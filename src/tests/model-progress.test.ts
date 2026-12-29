@@ -59,6 +59,36 @@ describe("Qoder model requests", () => {
     expect(options?.extraArgs).toEqual(expected === undefined ? undefined : { "max-model-request-retries": expected });
   });
 
+  it.each([
+    ["success", "refusal", null, "refusal"],
+    ["error_during_execution", "refusal", null, "refusal"],
+    ["success", "max_tokens", null, "max_tokens"],
+    ["error_during_execution", "max_tokens", null, "max_tokens"],
+    ["error_max_turns", "max_tokens", null, "max_turn_requests"],
+    ["error_max_budget_usd", "refusal", null, "error"],
+    ["error_during_execution", "refusal", "aborted_streaming", "cancelled"],
+    ["success", "tool_use", "aborted_tools", "cancelled"],
+    ["success", "tool_use", "hook_stopped", "end_turn"],
+  ])(
+    "maps %s with stop_reason=%s and terminal_reason=%s to %s",
+    async (subtype, stop_reason, terminal_reason, expected) => {
+      await runScenario({
+        onUpdate,
+        script: async (ctx) => {
+          await ctx.promptReceived(1);
+          ctx.emit({ ...msg.result(), subtype, is_error: subtype !== "success", stop_reason, terminal_reason });
+        },
+      });
+      const idle = ofType("state_update").filter((u) => u.state === "idle");
+      expect(idle).toHaveLength(1);
+      expect(idle[0]?.stopReason).toBe(expected);
+      if (expected === "refusal" || expected === "max_tokens") {
+        expect(idle[0]).not.toHaveProperty("error");
+        expect(idle[0]?.usage).toMatchObject({ totalTokens: 150 });
+      }
+    },
+  );
+
   it("keeps retries within the same turn and doesn't rerun an earlier tool", async () => {
     let inputs: ScriptContext["promptMessages"] = [];
     await runScenario({
